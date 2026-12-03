@@ -7,6 +7,28 @@ import '../../core/deriv_feed.dart';
 import '../../engine/ssp_engine.dart';
 import '../../services/sss_service.dart';
 
+/// Configuración SSP - Permite ingresar app_id manualmente
+class SspConfig {
+  static const String _appIdKey = 'deriv_app_id';
+
+  /// Controlador para el TextField de app_id
+  final TextEditingController _appIdController;
+
+  /// Valor actual de app_id
+  int _currentAppId;
+
+  SspConfig(this._appIdController, this._currentAppId);
+
+  /// Obtener el valor actual de app_id
+  int get currentAppId => _currentAppId;
+
+  /// Guardar el app_id en shared_preferences
+  Future<void> saveAppId() async {
+    final prefs = await SspSettings._prefs;
+    prefs.setInt(_appIdKey, _currentAppId);
+  }
+}
+
 /// Página principal: SEMÁFORO - muestra locks X/4, score/6, estado del centinela
 class HomePage extends StatefulWidget {
   final DerivFeedController feedController;

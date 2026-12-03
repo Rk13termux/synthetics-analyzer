@@ -191,7 +191,6 @@ class SspSignal {
   });
 
   /// Formato de notificación compacto
-  /// [alertWindowBars] y [signalBarsElapsed] deben ser proporcionados por el caller
   String get notificationPayload {
     // Fórmula simplificada sin dependencia de campos de SspEngine
     final remaining = 0; // placeholder - se calcula en la UI
@@ -445,7 +444,6 @@ class SspEngine {
     // Muere tras fvgLook velas o si el cierre atraviesa
 
     // Necesitamos al menos 3 velas para FVG
-    // Usamos velas del journal histórico o del buffer
     final recentCandles = _getRecentCandles(3);
     if (recentCandles.length < 3) return;
 
@@ -504,7 +502,6 @@ class SspEngine {
 
     // Lógica simplificada: si la condición de muerte se cumple, remover FVG
     // Por ahora solo marcamos para limpieza futura
-    // En implementación completa, iteraríamos y removeríamos _activeZones entries muertos
   }
 
   /// Detectar Order Block (OB)
@@ -604,14 +601,6 @@ class SspEngine {
 
     // MSS: |body| >= mssDisp*base
     final mss = (candle.body.abs() >= params.mssDisp * base) && isChoch;
-
-    // Emitir resultados (para debugging/console)
-    // final bosResult = BosChochMssResult(
-    //   bosAlcista: bosAlcista,
-    //   bosBajista: bosBajista,
-    //   choch: isChoch,
-    //   mss: mss,
-    // );
   }
 
   /// Actualizar POI (Point of Interest) después de quiebre
@@ -663,8 +652,6 @@ class SspEngine {
     // Sweep bajista: mecha < último swing low y close > último swing low
     final bslSweepBajista = candle.low < _lastSwingLow! &&
         candle.close > _lastSwingLow;
-
-    // Marcar en el resultado si es necesario
   }
 
   /// Calcular Premium/Discount

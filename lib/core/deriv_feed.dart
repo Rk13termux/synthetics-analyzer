@@ -112,12 +112,7 @@ class Candle {
   }
 
   double get body => close - open;
-  double get bodyDir => close - open;
-  double get range => high - low;
-  double get upperWick => max(close, open) - max(close, open);
-  double get lowerWick => min(close, open) - min(low, open);
-  double get wickRatio => range > 0 ? (upperWick + lowerWick) / range : 0.0;
-  double get bodyRatio => range > 0 ? body / range : 0.0;
+
   bool get isAlcista => body > 0;
   bool get isBajista => body < 0;
 }
@@ -125,7 +120,7 @@ class Candle {
 /// Estado del motor SSP Engine
 class SspEngineState {
   /// Última señal generada (modelo SSP_Signal)
-  final dynamic lastSignal;
+  final dynamic? lastSignal;
   /// Estado de conexión
   final FeedConnectionState connectionState;
   /// Símbolos suscritos
@@ -136,7 +131,7 @@ class SspEngineState {
   final Map<String, int> barsSinceLastSignal;
 
   SspEngineState({
-    this.lastSignal = null,
+    this.lastSignal,
     this.connectionState = FeedConnectionState.disconnected,
     required Set<String> subscribedSymbols,
     this.lastSignalBySymbol,
@@ -197,10 +192,9 @@ class DerivFeedController {
             return;
           }
         }
-        //yield* const []; // ninguna cerrada aún - yield empty
-        return; // Return null effectively
+        // No hay velas cerradas aún - yield nothing
       },
-    ).where((c) => c != null).map((c) => c!);
+    ).where((c) => c != null);
   }
 
   /// Stream de velas en formación (vivas, aún no cerradas)
@@ -214,10 +208,9 @@ class DerivFeedController {
             return;
           }
         }
-        //yield* const []; // ninguna cerrada aún
-        return;
+        // No hay velas vivas
       },
-    ).where((c) => c != null).map((c) => c!);
+    ).where((c) => c != null);
   }
 
   /// Conectar al WebSocket público de Deriv API v3
@@ -353,38 +346,18 @@ class DerivFeedController {
       // Si el open_time cambió, la vela anterior se cierra
       if (firstCandle.openTime != secondCandle.openTime &&
           !firstCandle.isClosed) {
-        // Marcar la vela anterior como cerrada creando una copia mutable
-        // Usamos copyWith pattern o simplemente la añadimos al buffer de cerradas
-        _onCandleClosed(firstCandle.copyWith(isClosed: true), symbol);
+        // Usamos copyWith para crear una versión cerrada
+        final closedCandle = firstCandle.copyWith(isClosed: true);
+        _onCandleClosed(closedCandle, symbol);
       }
     }
 
-    // Caso 2: La vela recién llegada es "viva" hasta que llegue la siguiente
-    // No modificamos isClosed aquí - se maneja en _checkAndEmitClosedCandle
+    // Caso 2: Marcar la vela en formación como no cerrada por defecto
+    // La vela recién llegada es "viva" hasta que llegue la siguiente
+    // newCandle.isClosed = false; // isClosed es final, no se puede asignar
 
     // Señalizar que hay nueva vela (para UI)
     // newCandleAvailable?.call(newCandle);
-  }
-
-  /// Candle con método copyWith para actualizar campos
-  Candle copyWith({
-    double? open,
-    double? high,
-    double? low,
-    double? close,
-    int? openTime,
-    int? closeTime,
-    bool? isClosed,
-  }) {
-    return Candle(
-      open: open ?? this.open,
-      high: high ?? this.high,
-      low: low ?? this.low,
-      close: close ?? this.close,
-      openTime: openTime ?? this.openTime,
-      closeTime: closeTime ?? this.closeTime,
-      isClosed: isClosed ?? this.isClosed,
-    );
   }
 
   /// Callback cuando una vela se cierra oficialmente
