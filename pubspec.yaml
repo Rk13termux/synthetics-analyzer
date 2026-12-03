@@ -8,8 +8,7 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  # Core
-  web_socket_channel: ^2.4.0
+  # Core - implementaciones self-contained (sin package:web_socket_channel)
   # UI
   provider: ^6.0.0
   # Foreground task

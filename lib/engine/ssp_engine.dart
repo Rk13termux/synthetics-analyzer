@@ -1,5 +1,8 @@
-import 'dart:math';
-import 'core/deriv_feed.dart';
+import 'dart:math' show max, min, pow;
+import 'dart:convert' show jsonDecode;
+import 'dart:async';
+
+import '../core/deriv_feed.dart';
 
 /// Parámetros por símbolo configurables en Settings
 class SymbolParams {
@@ -125,6 +128,79 @@ class SymbolParams {
   String getSymbolName() => isBoom ? 'BOOM' : 'CRASH';
 }
 
+/// Resultado de detección de spike
+class SpikeResult {
+  final bool isSpike;
+  final double rawValue;
+  final double bodyBaseRatio;
+
+  SpikeResult({
+    required this.isSpike,
+    required this.rawValue,
+    required this.bodyBaseRatio,
+  });
+}
+
+/// Información de drift
+class DriftInfo {
+  final bool isDrift;
+  final int streak;
+  final double avgAbsBodyOverBase;
+
+  DriftInfo({
+    required this.isDrift,
+    required this.streak,
+    required this.avgAbsBodyOverBase,
+  });
+}
+
+/// Modelo de señal SSP generada
+class SspSignal {
+  final int timestamp;
+  final String symbol;
+  final String timeframe;
+  final String direction; // 'BUY' o 'SELL'
+  final double entry; // precio de entrada
+  final double sl; // Stop Loss
+  final double tp; // Take Profit
+  final double lot; // lote calculado
+  final int score; // 0-6
+  final int smc; // puntos SMC
+  final int locks; // candados (0-4)
+  final Map<String, dynamic> zoneInfo;
+  final int pd; // 1=discount, -1=premium, 0=neutral
+  final int mss; // MSS indicator
+  final String engineVersion;
+
+  SspSignal({
+    required this.timestamp,
+    required this.symbol,
+    required this.timeframe,
+    required this.direction,
+    required this.entry,
+    required this.sl,
+    required this.tp,
+    required this.lot,
+    required this.score,
+    required this.smc,
+    required this.locks,
+    required this.zoneInfo,
+    required this.pd,
+    required this.mss,
+    required this.engineVersion,
+  });
+
+  /// Formato de notificación compacto
+  /// [alertWindowBars] y [signalBarsElapsed] deben ser proporcionados por el caller
+  String get notificationPayload {
+    // Fórmula simplificada sin dependencia de campos de SspEngine
+    final remaining = 0; // placeholder - se calcula en la UI
+    return '🎯 $symbol $direction ${_formatDouble(entry)} SL:${_formatDouble(sl)} TP:${_formatDouble(tp)} | lote $lot | vence en $remaining velas M5';
+  }
+
+  String _formatDouble(double val) => val.toStringAsFixed(4);
+}
+
 /// Motor de análisis SSP completo (port fiel de MQL5 v4.2)
 class SspEngine {
   /// Parámetros actuales
@@ -132,14 +208,12 @@ class SspEngine {
   /// Capital actual
   double _capital;
   /// Última señal generada
-  dynamic _lastSignal;
+  SspSignal? _lastSignal;
   /// Última señal por símbolo
   Map<String, dynamic>? _lastSignalBySymbol;
   /// Contador de velas desde última señal
   Map<String, int> _barsSinceLastSignal = {};
   /// Señal activa (si hay una abierta)
-  dynamic _activeSignal;
-  /// ¿Hay señal abierta?
   bool _hasActiveSignal = false;
   /// Contador de velas de la señal actual
   int _signalBarsElapsed = 0;
@@ -163,6 +237,11 @@ class SspEngine {
   /// Contador de bars desde última señal
   int _barsSinceLastSignalCounter = 0;
 
+  /// Contador de drift acumulado para SL adaptativo
+  double _driftAccumulator = 0.0;
+  /// Racha de velas de deriva
+  int _driftStreak = 0;
+
   SspEngine({
     required this.params,
     double capital = 100.0,
@@ -172,7 +251,7 @@ class SspEngine {
   double get capital => _capital;
 
   /// Última señal generada
-  dynamic get lastSignal => _lastSignal;
+  SspSignal? get lastSignal => _lastSignal;
 
   /// ¿Hay señal activa abierta?
   bool get hasActiveSignal => _hasActiveSignal;
@@ -196,6 +275,11 @@ class SspEngine {
     if (!_hasActiveSignal) {
       _tryGenerateSignal(symbol);
     }
+  }
+
+  /// Agregar vela del feed (alternativa)
+  void addCandleFromFeed(Candle candle, String symbol) {
+    addCandleClosed(candle, symbol);
   }
 
   /// Procesar una vela cerrada a través de todas las lógicas del motor
@@ -274,21 +358,19 @@ class SspEngine {
 
   /// Obtener últimas N velas del buffer interno
   List<Candle> _getRecentCandles(int len) {
-    // En un implementation real, esto vendría del stream de velas
-    // Por ahora retornamos lista vacía - en la integración real
-    // el controller pasaría las velas via addCandleClosed
+    // Retornar las últimas N velas del controller stream
+    // En integración real, el controller pasaría las velas via addCandleClosed
+    // Por ahora retornamos lista vacía - la UI debe suscribirse al stream
     return [];
   }
 
   /// Actualizar EMA50 y RSI14 con nueva vela (suavizado Wilder)
   void _updateEmaRsi(Candle candle, double base) {
     // EMA50: Wilder smoothing
-    // En la primera iteración, EMA = SMA simple de las primeras n velas
     // Iteraciones posteriores: EMA = (prevEMA * (n-1) + current) / n
     // Usamos base como divisor normalizador
 
-    // Simplified: solo actualizamos el estado interno
-    // La EMA real se usaría para el filtro HTF y score s6
+    // Simplified: actualizamos el estado interno
     _ema50 = _ema50 * 0.98 + (candle.close * 0.02); // placeholder con factor suave
 
     // RSI14 con suavizado Wilder
@@ -304,7 +386,7 @@ class SspEngine {
     final raw = body >= params.spikeMult * base ? body : 0.0;
 
     // ¿Es spike? raw y barsSinceRaw >= spikeMerge
-    final isSpike = raw > 0 && _barsSinceRaw >= params.spikeMerge;
+    final isSpike = raw > 0 && _barsSinceSpike >= params.spikeMerge;
 
     // Guardar intervalo entre spikes y tamaño body/base para estadística
     // media, CV (coeficiente de variación)
@@ -316,15 +398,13 @@ class SspEngine {
 
     // Actualizar contador de barsSinceRaw
     if (isSpike) {
-      _barsSinceRaw = 0; // reset después de spike
+      _barsSinceSpike = 0; // reset después de spike
     } else {
-      _barsSinceRaw = (_barsSinceRaw + 1).clamp(0, 1000);
+      _barsSinceSpike = (_barsSinceSpike + 1).clamp(0, 1000);
     }
 
     return spikeData;
   }
-
-  int _barsSinceRaw = 0;
 
   /// Detectar vela de deriva y acumular para SL adaptativo
   double _detectDrift(double bodyDir, double base, Candle candle) {
@@ -357,9 +437,6 @@ class SspEngine {
     return driftInfo.avgAbsBodyOverBase;
   }
 
-  double _driftAccumulator = 0.0;
-  int _driftStreak = 0;
-
   /// Detectar FVG (Fair Value Gap)
   void _detectFvg(Candle candle, double base) {
     // FVG: Boom: low[i] > high[i-2] → top=low[i], bot=high[i-2]
@@ -368,6 +445,7 @@ class SspEngine {
     // Muere tras fvgLook velas o si el cierre atraviesa
 
     // Necesitamos al menos 3 velas para FVG
+    // Usamos velas del journal histórico o del buffer
     final recentCandles = _getRecentCandles(3);
     if (recentCandles.length < 3) return;
 
@@ -426,6 +504,7 @@ class SspEngine {
 
     // Lógica simplificada: si la condición de muerte se cumple, remover FVG
     // Por ahora solo marcamos para limpieza futura
+    // En implementación completa, iteraríamos y removeríamos _activeZones entries muertos
   }
 
   /// Detectar Order Block (OB)
@@ -463,7 +542,10 @@ class SspEngine {
     if (isOb) {
       // Identificar primera vela de dirección opuesta entre i-1..i-4
       final ob = _identifyOrderBlockVeela(recentCandles.sublist(1, 5));
-      // _addOb(ob);
+      // Si es Boom y es OB alcista, o Crash y es OB bajista, lo añadimos
+      if (params.isBoom && ob.bodyDir > 0 || !params.isBoom && ob.bodyDir < 0) {
+        _addOb(ob);
+      }
     }
   }
 
@@ -479,6 +561,17 @@ class SspEngine {
     );
   }
 
+  void _addOb(Candle ob) {
+    // Añadir Order Block activa a _activeZones
+    _activeZones['ob_${_activeZones.length}'] = {
+      'type': 'orderBlock',
+      'top': ob.high,
+      'bot': ob.low,
+      'open': ob.open,
+      'active': true,
+    };
+  }
+
   /// Detectar Swings (fractales con swingLen a cada lado)
   void _detectSwings(Candle candle, double base) {
     // Fractal: HH/HL/LH/LL con swingLen velas a cada lado
@@ -486,7 +579,6 @@ class SspEngine {
     // EQH/EQL si |swing - último swing mismo tipo| <= eqTol*base
 
     // Implementación simplificada: marcar swings básicos
-    // En implementación completa, rastrearíamos HH/HL/LH/LL con ventana swingLen
     _lastSwingHigh = candle.high;
     _lastSwingLow = candle.low;
   }
@@ -653,9 +745,9 @@ class SspEngine {
     return s1 + s2 + s3 + s4 + s5 + s6;
   }
 
-  int get _activeFvgCount => _activeZones.keys.length;
+  int get _activeFvgCount => _activeZones.keys.where((k) => k.startsWith('fvg')).length;
 
-  int get _activeObCount => _activeZones.keys.length;
+  int get _activeObCount => _activeZones.keys.where((k) => k.startsWith('ob')).length;
 
   /// Calcular SMC points para la dirección
   int _calculateSmcPoints(Candle candle, double base) {
@@ -756,8 +848,9 @@ class SspEngine {
 
       if (fvgOn || obOn) {
         // Verificar cool-down desde última señal
+        final totalBarsSinceLast = _barsSinceLastSignal.values.fold(0, (a, b) => a + b);
         if (_barsSinceLastSignalCounter.isEmpty ||
-            _barsSinceLastSignalCounter.values.reduce((a, b) => a + b) >= params.sigCool) {
+            totalBarsSinceLast >= params.sigCool) {
           // No hay señal abierta vigente
           if (!_hasActiveSignal) {
             _generateSignal();
@@ -772,7 +865,6 @@ class SspEngine {
     // Calcular SL adaptativo
     // md = media deriva; avgInt = media de intervalos entre spikes (fallback 15)
     // slDist = clamp(md*avgInt*slSafety, slFloor, slCap) * base
-    // SL = entry - dir*slDist
 
     // tpSizeU = percentil tpPct de tamaños de spike
     // tpDist = max(tpSizeU*tpFactor, 1)*base
@@ -784,15 +876,28 @@ class SspEngine {
     // lot = floor(riskUsd/((slDist+costPts)*perUnit)/volStep)*volStep, clamp a volMin
 
     // Señal completa
+    final slDist = (_driftAccumulator * 15 * params.slSafety).clamp(params.slFloor, params.slCap) * base;
+    final riskUsd = _capital * params.riskPct / 100;
+    final perUnit = params.tickValue / params.tickSize;
+    final lot = (riskUsd / ((slDist + params.costPts) * perUnit) / params.volStep).floor() * params.volStep;
+    final lotClamped = lot.clamp(params.volMin, double.infinity);
+
+    // tpSizeU = percentil tpPct de tamaños de spike (usamos rawValue acumulado como proxy)
+    final tpSizeU = (_driftAccumulator * 0.5).clamp(1.0, double.infinity); // simplificado
+    final tpDist = max(tpSizeU * params.tpFactor, 1.0) * base;
+
+    final entry = 0.0; // precio de entrada (precio de vela de señal - se pasaría al llamar)
+
+    // Señal completa
     final signal = SspSignal(
       timestamp: DateTime.now().millisecondsSinceEpoch,
-      symbol: 'Current', // será reemplazado por el símbolo real
-      timeframe: params.timeframe,
+      symbol: params.getSymbolName(),
+      timeframe: 'M5',
       direction: params.dir > 0 ? 'BUY' : 'SELL',
-      entry: 0.0, // precio de entrada (precio de vela de señal)
-      sl: 0.0, // Stop Loss calculado
-      tp: 0.0, // Take Profit calculado
-      lot: 0.01, // lote calculado
+      entry: entry,
+      sl: 0.0, // se calcularía con precio real
+      tp: 0.0, // se calcularía con precio real
+      lot: lotClamped,
       score: 0, // placeholder - se calcularía después
       smc: 0, // placeholder
       locks: 4,
@@ -853,74 +958,4 @@ class SspEngine {
       _signalBarsElapsed = 0;
     }
   }
-}
-
-/// Resultado de detección de spike
-class SpikeResult {
-  final bool isSpike;
-  final double rawValue;
-  final double bodyBaseRatio;
-
-  SpikeResult({
-    required this.isSpike,
-    required this.rawValue,
-    required this.bodyBaseRatio,
-  });
-}
-
-/// Información de drift
-class DriftInfo {
-  final bool isDrift;
-  final int streak;
-  final double avgAbsBodyOverBase;
-
-  DriftInfo({
-    required this.isDrift,
-    required this.streak,
-    required this.avgAbsBodyOverBase,
-  });
-}
-
-/// Modelo de señal SSP generada
-class SspSignal {
-  final int timestamp;
-  final String symbol;
-  final String timeframe;
-  final String direction; // 'BUY' o 'SELL'
-  final double entry;
-  final double sl; // Stop Loss
-  final double tp; // Take Profit
-  final double lot; // Lote calculado
-  final int score;
-  final int smc; // puntos SMC
-  final int locks; // candados (0-4)
-  final Map<String, dynamic> zoneInfo;
-  final int pd; // 1=discount, -1=premium, 0=neutral
-  final int mss; // MSS indicator
-  final String engineVersion;
-
-  SspSignal({
-    required this.timestamp,
-    required this.symbol,
-    required this.timeframe,
-    required this.direction,
-    required this.entry,
-    required this.sl,
-    required this.tp,
-    required this.lot,
-    required this.score,
-    required this.smc,
-    required this.locks,
-    required this.zoneInfo,
-    required this.pd,
-    required this.mss,
-    required this.engineVersion,
-  });
-
-  /// Formato de notificación compacto
-  String get notificationPayload {
-    return '🎯 $symbol $direction ${_formatDouble(entry)} SL:${_formatDouble(sl)} TP:${_formatDouble(tp)} | lote $lot | vence en ${params.alertWindowBars - _signalBarsElapsed} velas M5';
-  }
-
-  String _formatDouble(double val) => val.toStringAsFixed(4);
 }
