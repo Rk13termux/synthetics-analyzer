@@ -18,7 +18,7 @@ dependencies:
   flutter_local_notifications: ^16.0.1
   # Utility
   shared_preferences: ^2.2.0
-  wakelock: ^0.3.3
+  wakelock: ^0.6.2
   # Charting (usar k_chart o built-in)
   # k_chart: ^1.0.0
 

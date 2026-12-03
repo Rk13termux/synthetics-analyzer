@@ -24,7 +24,6 @@ jobs:
         with:
           flutter-version: "3.22.0"
           channel: "stable"
-          cache: true
 
       # --- Obtener dependencias ---
       - name: 📦 Get Flutter packages
