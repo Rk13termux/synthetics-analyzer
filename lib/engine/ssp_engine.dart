@@ -158,6 +158,10 @@ class SspEngine {
   double _rsi14 = 50.0;
   /// Última señal emitida (para evitar duplicados en window)
   int _lastSignalTs = 0;
+  /// Contador de bars desde último spike
+  int _barsSinceSpike = 0;
+  /// Contador de bars desde última señal
+  int _barsSinceLastSignalCounter = 0;
 
   SspEngine({
     required this.params,
@@ -382,7 +386,7 @@ class SspEngine {
         final fvgSize = top - bot;
         if (fvgSize >= params.minFvg * base) {
           // Añadir FVG activa
-          _addFvg(top, bot, symbol: 'current');
+          _addFvg(top, bot, 'current');
         }
       }
     } else {
@@ -394,13 +398,23 @@ class SspEngine {
         final fvgSize = top - bot;
         if (fvgSize >= params.minFvg * base) {
           // Añadir FVG activa
-          _addFvg(top, bot, symbol: 'current');
+          _addFvg(top, bot, 'current');
         }
       }
     }
 
     // Verificar si la FVG "muere" (atravesamiento por cierre)
     _checkFvgDeath(candle, base);
+  }
+
+  void _addFvg(double top, double bot, String symbol) {
+    // Método interno para añadir FVG activa a _activeZones
+    _activeZones['fvg_${_activeZones.length}'] = {
+      'type': 'fvg',
+      'top': top,
+      'bot': bot,
+      'active': true,
+    };
   }
 
   void _checkFvgDeath(Candle candle, double base) {
@@ -433,7 +447,7 @@ class SspEngine {
     if (!isImpulse) return;
 
     // Encontrar máximo de highs[i-1..i-5] o mínimo de lows
-    final subCandles = recentSublist(1, 6); // indices 1 a 5
+    final subCandles = _sublist(recentCandles, 1, 6); // indices 1 a 5
     final maxHigh = subCandles.map((c) => c.high).reduce(max);
     final minLow = subCandles.map((c) => c.low).reduce(min);
 
@@ -453,9 +467,9 @@ class SspEngine {
     }
   }
 
-  List<Candle> _sublist(int start, int end) {
-    // Retorna sublista simplificada
-    return [];
+  List<Candle> _sublist(List<Candle> candles, int start, int end) {
+    // Retorna sublista de una lista de velas
+    return candles.sublist(start, end);
   }
 
   Candle _identifyOrderBlockVeela(List<Candle> candles) {
@@ -499,7 +513,7 @@ class SspEngine {
     // MSS: |body| >= mssDisp*base
     final mss = (candle.body.abs() >= params.mssDisp * base) && isChoch;
 
-    // Emitir resultados
+    // Emitir resultados (para debugging/console)
     // final bosResult = BosChochMssResult(
     //   bosAlcista: bosAlcista,
     //   bosBajista: bosBajista,
@@ -552,11 +566,11 @@ class SspEngine {
     if (_lastSwingHigh == null || _lastSwingLow == null) return;
 
     // Sweep alcista: mecha > último swing high y close < último swing high
-    final sslSweepAlcista = candle.high > (_lastSwingHigh! &&
-        candle.close < _lastSwingHigh);
+    final sslSweepAlcista = candle.high > _lastSwingHigh! &&
+        candle.close < _lastSwingHigh;
     // Sweep bajista: mecha < último swing low y close > último swing low
-    final bslSweepBajista = candle.low < (_lastSwingLow! &&
-        candle.close > _lastSwingLow);
+    final bslSweepBajista = candle.low < _lastSwingLow! &&
+        candle.close > _lastSwingLow;
 
     // Marcar en el resultado si es necesario
   }
@@ -579,10 +593,12 @@ class SspEngine {
   /// Detectar candado de vela (pinbar o envolvente)
   void _detectCandleLock(Candle candle, double base) {
     // Pinbar: mecha a favor/rango >= wickRatio y cuerpo/rango <= bodyRatio
-    //          o envolvente: cuerpo actual envuelve cuerpo anterior opuesto
+    //          o envolvente (cuerpo actual envuelve cuerpo anterior opuesto)
     // En Boom se exige pinbar/envolvente alcista; en Crash bajista
 
     final range = candle.range;
+    if (range == 0) return;
+
     final body = candle.body.abs();
 
     if (range == 0) return;
@@ -590,9 +606,9 @@ class SspEngine {
     final wickRatioCheck = body / range;
     final bodyRatioCheck = body / range;
 
-    // Pinbar: mecha mayor al cuerpo y dentro del ratio
-    final isPinbar = (wickRatioCheck <= params.wickRatio &&
-        bodyRatioCheck <= params.bodyRatio);
+    // Pinbar: mecha grande, cuerpo pequeño
+    final isPinbar = wickRatioCheck <= params.wickRatio &&
+        body / range <= params.bodyRatio;
 
     // Envolvente: cuerpo actual envuelve cuerpo anterior opuesto
     // (simplificado: cuerpo actual tiene signo opuesto y mayor magnitud)
@@ -637,8 +653,9 @@ class SspEngine {
     return s1 + s2 + s3 + s4 + s5 + s6;
   }
 
-  int get _activeFvgCount => 0; // placeholder
-  int get _activeObCount => 0; // placeholder
+  int get _activeFvgCount => _activeZones.keys.length;
+
+  int get _activeObCount => _activeZones.keys.length;
 
   /// Calcular SMC points para la dirección
   int _calculateSmcPoints(Candle candle, double base) {
@@ -739,8 +756,8 @@ class SspEngine {
 
       if (fvgOn || obOn) {
         // Verificar cool-down desde última señal
-        if (_barsSinceLastSignal.isEmpty ||
-            _barsSinceLastSignal.values.reduce((a, b) => a + b) >= params.sigCool) {
+        if (_barsSinceLastSignalCounter.isEmpty ||
+            _barsSinceLastSignalCounter.values.reduce((a, b) => a + b) >= params.sigCool) {
           // No hay señal abierta vigente
           if (!_hasActiveSignal) {
             _generateSignal();
@@ -776,12 +793,12 @@ class SspEngine {
       sl: 0.0, // Stop Loss calculado
       tp: 0.0, // Take Profit calculado
       lot: 0.01, // lote calculado
-      score: _lastCalculateScore,
-      smc: _lastSmcPoints,
+      score: 0, // placeholder - se calcularía después
+      smc: 0, // placeholder
       locks: 4,
       zoneInfo: {}, // zona activa
-      pd: _lastPremiumDiscount,
-      mss: _lastMss,
+      pd: 0, // placeholder
+      mss: 0, // placeholder
       engineVersion: 'v4.2-port',
     );
 
@@ -790,7 +807,7 @@ class SspEngine {
     _signalBarsElapsed = 0;
     _lastSignal = signal;
     _lastSignalBySymbol ??= {};
-    _lastSignalBySymbol![ 'Current' ] = signal;
+    _lastSignalBySymbol!['Current'] = signal;
 
     // Añadir al journal
     _journal.add({
