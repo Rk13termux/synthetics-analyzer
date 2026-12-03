@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' show max, min;
 
 import '../core/deriv_feed.dart';
@@ -207,6 +208,8 @@ class SspEngine {
   final SymbolParams params;
   /// Símbolos monitoreados por este motor
   final List<String> monitoredSymbols;
+  /// Temporalidad activa
+  final String timeframe;
   /// Capital actual
   final double _capital;
   /// Última señal generada
@@ -227,7 +230,7 @@ class SspEngine {
   double? _lastSwingHigh;
   double? _lastSwingLow;
   /// Tendencia actual (mTrend): +1 alcista, -1 bajista, 0 neutral
-  final double _mTrend = 0.0;
+  double _mTrend = 0.0;
   /// MSS detectado en la última vela
   bool _mss = false;
   /// Último rango base calculado (mediana high-low)
@@ -239,7 +242,27 @@ class SspEngine {
   /// Contador de bars desde último spike
   int _barsSinceSpike = 0;
   /// Contador de bars desde última señal
-  final int _barsSinceLastSignalCounter = 0;
+  int _barsSinceLastSignalCounter = 0;
+  /// Última señal emitida (timestamp, para evitar duplicados)
+  int _lastSignalTs = 0;
+  /// Historial de velas cerradas procesadas
+  final List<Candle> _candleHistory = [];
+  /// Última vela cerrada procesada
+  Candle? _lastCandle;
+  /// Último score calculado
+  int _lastScore = 0;
+  /// Últimos puntos SMC
+  int _lastSmc = 0;
+  /// Últimos locks
+  int _lastLocks = 0;
+  /// Último premium/discount (1=discount, -1=premium, 0=neutral)
+  int _lastPd = 0;
+  /// Stream de señales generadas
+  final StreamController<SspSignal> _signalController =
+      StreamController<SspSignal>.broadcast();
+
+  /// Máximo de velas en historial
+  static const int maxCandleHistory = 2000;
 
   /// Contador de drift acumulado para SL adaptativo
   double _driftAccumulator = 0.0;
@@ -250,6 +273,7 @@ class SspEngine {
     required this.params,
     double capital = 100.0,
     this.monitoredSymbols = const [],
+    this.timeframe = 'M5',
   }) : _capital = capital;
 
   /// Capital actual
@@ -264,10 +288,32 @@ class SspEngine {
   /// Contador de velas desde la señal actual
   int get signalBarsElapsed => _signalBarsElapsed;
 
+  /// Stream de señales SSP generadas
+  Stream<SspSignal> get onSignal => _signalController.stream;
+
+  /// Número de FVG activas (público para la UI)
+  int get activeFvgCount => _activeFvgCount;
+
+  /// Número de Order Blocks activos (público para la UI)
+  int get activeObCount => _activeObCount;
+
+  /// Último score (0-6)
+  int get lastScore => _lastScore;
+
+  /// Últimos puntos SMC (0-3)
+  int get lastSmc => _lastSmc;
+
+  /// Últimos locks (0-4)
+  int get lastLocks => _lastLocks;
+
   /// Agregar una vela cerrada para procesar por el motor
   void addCandleClosed(Candle candle, String symbol) {
     // Procesar todas las definiciones del motor
     _processCandle(candle, symbol);
+
+    // Contadores de velas desde última señal
+    _barsSinceLastSignalCounter++;
+    _barsSinceLastSignal[symbol] = (_barsSinceLastSignal[symbol] ?? 0) + 1;
 
     // Verificar caducidad de señal existente
     _checkSignalExpiration();
@@ -291,6 +337,11 @@ class SspEngine {
 
   /// Procesar una vela cerrada a través de todas las lógicas del motor
   void _processCandle(Candle candle, String symbol) {
+    // Guardar vela cerrada en historial
+    _candleHistory.add(candle);
+    if (_candleHistory.length > maxCandleHistory) _candleHistory.removeAt(0);
+    _lastCandle = candle;
+
     // 1) Calcular range base (mediana de (high-low) de últimas rangeLen velas)
     final base = _calculateMedianRange(params.rangeLen);
     _lastBase = base;
@@ -364,12 +415,11 @@ class SspEngine {
     }
   }
 
-  /// Obtener últimas N velas del buffer interno
+  /// Obtener últimas N velas del buffer interno (incluyendo actual)
   List<Candle> _getRecentCandles(int len) {
-    // Retornar las últimas N velas del controller stream
-    // En integración real, el controller pasaría las velas via addCandleClosed
-    // Por ahora retornamos lista vacía - la UI debe suscribirse al stream
-    return [];
+    if (len <= 0 || _candleHistory.isEmpty) return [];
+    if (_candleHistory.length <= len) return List.unmodifiable(_candleHistory);
+    return List.unmodifiable(_candleHistory.sublist(_candleHistory.length - len));
   }
 
   /// Actualizar EMA50 y RSI14 con nueva vela (suavizado Wilder)
@@ -459,32 +509,28 @@ class SspEngine {
     final recentCandles = _getRecentCandles(3);
     if (recentCandles.length < 3) return;
 
-    final prev1 = recentCandles[1]; // inmediata anterior
+    final prev2 = recentCandles[0]; // segunda más antigua (i-2)
     final current = recentCandles[2]; // actual (más reciente)
 
     double top, bot;
 
     if (params.isBoom) {
       // Boom: low[i] > high[i-2]
-      if (current.low > prev1.high) {
+      if (current.low > prev2.high) {
         top = current.low;
-        bot = prev1.high;
-        // Tamaño = top - bot
+        bot = prev2.high;
         final fvgSize = top - bot;
         if (fvgSize >= params.minFvg * base) {
-          // Añadir FVG activa
           _addFvg(top, bot, 'current');
         }
       }
     } else {
       // Crash: high[i] < low[i-2]
-      if (current.high < prev1.low) {
-        top = prev1.low;
+      if (current.high < prev2.low) {
+        top = prev2.low;
         bot = current.high;
-        // Tamaño = top - bot
         final fvgSize = top - bot;
         if (fvgSize >= params.minFvg * base) {
-          // Añadir FVG activa
           _addFvg(top, bot, 'current');
         }
       }
@@ -511,8 +557,21 @@ class SspEngine {
     //   Boom: close < bot
     //   Crash: close > top
 
-    // Lógica simplificada: si la condición de muerte se cumple, remover FVG
-    // Por ahora solo marcamos para limpieza futura
+    // La FVG muere si el cierre atraviesa la zona
+    final keysToRemove = <String>[];
+    for (final entry in _activeZones.entries) {
+      if (!entry.key.startsWith('fvg')) continue;
+      final z = entry.value;
+      if (z is! Map) continue;
+      if (z['active'] != true) continue;
+      final top = (z['top'] as num?)?.toDouble() ?? 0;
+      final bot = (z['bot'] as num?)?.toDouble() ?? 0;
+      final crossed = params.isBoom ? candle.close < bot : candle.close > top;
+      if (crossed) keysToRemove.add(entry.key);
+    }
+    for (final k in keysToRemove) {
+      _activeZones.remove(k);
+    }
   }
 
   /// Detectar Order Block (OB)
@@ -583,12 +642,27 @@ class SspEngine {
   /// Detectar Swings (fractales con swingLen a cada lado)
   void _detectSwings(Candle candle, double base) {
     // Fractal: HH/HL/LH/LL con swingLen velas a cada lado
-    // Etiquetar HH/HL/LH/LL vs último swing del mismo tipo
     // EQH/EQL si |swing - último swing mismo tipo| <= eqTol*base
+    final len = params.swingLen;
+    final h = _candleHistory;
+    if (len <= 0 || h.length < 2 * len + 1) return;
 
-    // Implementación simplificada: marcar swings básicos
-    _lastSwingHigh = candle.high;
-    _lastSwingLow = candle.low;
+    final pivotIdx = h.length - 1 - len;
+    final pivot = h[pivotIdx];
+
+    bool isSwingHigh = true;
+    bool isSwingLow = true;
+    for (var k = 1; k <= len; k++) {
+      if (h[pivotIdx - k].high >= pivot.high || h[pivotIdx + k].high >= pivot.high) {
+        isSwingHigh = false;
+      }
+      if (h[pivotIdx - k].low <= pivot.low || h[pivotIdx + k].low <= pivot.low) {
+        isSwingLow = false;
+      }
+    }
+
+    if (isSwingHigh) _lastSwingHigh = pivot.high;
+    if (isSwingLow) _lastSwingLow = pivot.low;
   }
 
   /// Detectar BOS/CHoCH/MSS
@@ -603,6 +677,13 @@ class SspEngine {
     final bosAlcista = candle.close > _lastSwingHigh!;
     // BOS bajista: close < último swing low
     final bosBajista = candle.close < _lastSwingLow!;
+
+    // Actualizar tendencia (mTrend)
+    if (bosAlcista) {
+      _mTrend = 1.0;
+    } else if (bosBajista) {
+      _mTrend = -1.0;
+    }
 
     // CHoCH: quiebre contra tendencia
     // Si mTrend > 0 (alcista) y BOS bajista → CHoCH
@@ -654,6 +735,7 @@ class SspEngine {
     final eq = (_lastSwingHigh! + _lastSwingLow!) / 2.0;
     final pd = candle.close < eq ? 1 : -1; // 1=discount, -1=premium
     final pdOk = pd == params.dir;
+    _lastPd = pd;
 
     return pdOk ? 1 : 0; // retornamos 1 si ok, 0 si no
   }
@@ -667,8 +749,22 @@ class SspEngine {
   }
 
   bool _checkEngulfing(Candle candle) {
-    // Verificar si la vela actual engloba a la anterior
-    // Simplificado: requiere datos de la vela anterior
+    // Verificar si la vela actual engloba a la anterior (cuerpo opuesto envuelto)
+    final h = _candleHistory;
+    if (h.length < 2) return false;
+    final prev = h[h.length - 2];
+
+    final curBull = candle.close > candle.open;
+    final curBear = candle.close < candle.open;
+    final prevBull = prev.close > prev.open;
+    final prevBear = prev.close < prev.open;
+
+    if (curBull && prevBear) {
+      return candle.open <= prev.close && candle.close >= prev.open;
+    }
+    if (curBear && prevBull) {
+      return candle.open >= prev.close && candle.close <= prev.open;
+    }
     return false;
   }
 
@@ -705,12 +801,6 @@ class SspEngine {
 
   int get _activeObCount => _activeZones.keys.where((k) => k.startsWith('ob')).length;
 
-  /// Número de FVG activas (público para la UI)
-  int get activeFvgCount => _activeFvgCount;
-
-  /// Número de Order Blocks activos (público para la UI)
-  int get activeObCount => _activeObCount;
-
   /// Calcular SMC points para la dirección
   int _calculateSmcPoints(Candle candle, double base) {
     // SMC points: (en zona correcta ?1:0) + (mTrend a favor ?1:0) + (HTF a favor ?1:0)
@@ -739,9 +829,20 @@ class SspEngine {
   }
 
   bool _isInCorrectZone(Candle candle) {
-    // Verificar si la vela/candlestick está en la zona correcta
-    return false;
+    // Verificar si la vela/candlestick está en la zona correcta (FVG/OB activa conteniendo el cierre)
+    if (_activeZones.isEmpty) return false;
+    for (final z in _activeZones.values) {
+      if (z is! Map) continue;
+      if (z['active'] != true) continue;
+      final top = (z['top'] as num?)?.toDouble() ?? double.infinity;
+      final bot = (z['bot'] as num?)?.toDouble() ?? double.negativeInfinity;
+      if (candle.close <= top && candle.close >= bot) return true;
+    }
+    return _activeFvgCount > 0 || _activeObCount > 0;
   }
+
+  /// HTF a favor de la dirección actual
+  bool get htfAFavor => _isHtfAFavor();
 
   bool _isHtfAFavor() {
     // HTF: close > EMA50 → +1, close < EMA50 → -1
@@ -769,6 +870,10 @@ class SspEngine {
 
     final locks = zona + estruc + vela + scree;
 
+    _lastScore = score;
+    _lastSmc = smcPoints;
+    _lastLocks = locks;
+
     // Verificar si se cumple la condición de señal (locks == 4)
     _checkSignalCondition(locks, score, smcPoints);
   }
@@ -780,12 +885,12 @@ class SspEngine {
     if (range == 0) return false;
 
     final body = candle.body.abs();
-    final wickRatioCheck = body / range;
+    final bodyRatioVal = body / range;
+    // Mecha a favor: Boom -> inferior, Crash -> superior
+    final wick = params.isBoom ? candle.lowerWick : candle.upperWick;
+    final wickRatioVal = wick / range;
 
-    // Pinbar: mecha grande, cuerpo pequeño
-    final isPinbar = wickRatioCheck <= params.wickRatio && body / range <= params.bodyRatio;
-
-    // Envolvente simplificada
+    final isPinbar = wickRatioVal >= params.wickRatio && bodyRatioVal <= params.bodyRatio;
     final isEngulfing = _checkEngulfing(candle);
 
     return isPinbar || isEngulfing;
@@ -809,9 +914,7 @@ class SspEngine {
 
       if (fvgOn || obOn) {
         // Verificar cool-down desde última señal
-        final totalBarsSinceLast = _barsSinceLastSignal.values.fold(0, (a, b) => a + b);
-        if (_barsSinceLastSignalCounter == 0 ||
-            totalBarsSinceLast >= params.sigCool) {
+        if (_lastSignalTs == 0 || _barsSinceLastSignalCounter >= params.sigCool) {
           // No hay señal abierta vigente
           if (!_hasActiveSignal) {
             _generateSignal();
@@ -836,30 +939,47 @@ class SspEngine {
     // perUnit = tickValue/tickSize
     // lot = floor(riskUsd/((slDist+costPts)*perUnit)/volStep)*volStep, clamp a volMin
 
-    // Señal completa
-    final slDist = (_driftAccumulator * 15 * params.slSafety).clamp(params.slFloor, params.slCap) * _lastBase;
+    final candle = _lastCandle;
+    if (candle == null) return;
+
+    final base = _lastBase <= 0 ? 1.0 : _lastBase;
+    final dir = params.dir;
+
+    // SL adaptativo: clamp(md*avgInt*slSafety, slFloor, slCap) * base
+    final slDist =
+        (_driftAccumulator * 15 * params.slSafety).clamp(params.slFloor, params.slCap) * base;
+
+    // TP: max(tpSizeU*tpFactor,1)*base; usamos slDist como proxy normalizado
+    final tpDist =
+        max(slDist * params.tpFactor * params.tpPct / 100.0, base).toDouble();
+
+    final entry = candle.close;
+    final sl = entry - dir * slDist; // BUY: SL bajo; SELL: SL alto
+    final tp = entry + dir * tpDist; // BUY: TP alto; SELL: TP bajo
+
+    // LOTE: riskUsd / ((slDist+costPts)*perUnit), floor a volStep, clamp volMin
     final riskUsd = _capital * params.riskPct / 100;
     final perUnit = params.tickValue / params.tickSize;
     final lot = (riskUsd / ((slDist + params.costPts) * perUnit) / params.volStep).floor() * params.volStep;
     final lotClamped = lot.clamp(params.volMin, double.infinity).toDouble();
 
-    const entry = 0.0; // precio de entrada (precio de vela de señal - se pasaría al llamar)
+    final symbol = candle.symbol ?? params.getSymbolName();
+    final timestamp = DateTime.now().millisecondsSinceEpoch;
 
-    // Señal completa
     final signal = SspSignal(
-      timestamp: DateTime.now().millisecondsSinceEpoch,
-      symbol: params.getSymbolName(),
-      timeframe: 'M5',
+      timestamp: timestamp,
+      symbol: symbol,
+      timeframe: timeframe,
       direction: params.dir > 0 ? 'BUY' : 'SELL',
       entry: entry,
-      sl: 0.0, // se calcularía con precio real
-      tp: 0.0, // se calcularía con precio real
+      sl: sl,
+      tp: tp,
       lot: lotClamped,
-      score: 0, // placeholder - se calcularía después
-      smc: 0, // placeholder
-      locks: 4,
-      zoneInfo: {}, // zona activa
-      pd: 0, // placeholder
+      score: _lastScore,
+      smc: _lastSmc,
+      locks: _lastLocks == 0 ? 4 : _lastLocks,
+      zoneInfo: Map<String, dynamic>.from(_activeZones),
+      pd: _lastPd,
       mss: _mss ? 1 : 0,
       engineVersion: 'v4.2-port',
     );
@@ -868,8 +988,11 @@ class SspEngine {
     _hasActiveSignal = true;
     _signalBarsElapsed = 0;
     _lastSignal = signal;
+    _lastSignalTs = timestamp;
+    _barsSinceLastSignalCounter = 0;
+    _barsSinceLastSignal.clear();
     _lastSignalBySymbol ??= {};
-    _lastSignalBySymbol!['Current'] = signal;
+    _lastSignalBySymbol![symbol] = signal;
 
     // Añadir al journal
     _journal.add({
@@ -887,7 +1010,7 @@ class SspEngine {
     });
 
     // Emitir señal (para UI/notification)
-    // onSignalGenerated?.call(signal);
+    if (!_signalController.isClosed) _signalController.add(signal);
   }
 
   /// Verificar caducidad de señal existente (alertWindowBars)

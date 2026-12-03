@@ -1,14 +1,19 @@
-import 'dart:math' show max, min;
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math' show max, min;
 
 /// Configuración del WebSocket de Deriv API v3
 class DerivFeedConfig {
   /// ID de aplicación configurable; 1089 por defecto para pruebas
   int appId;
+
   /// Granularidad de las velas (60=M1, 300=M5, 3600=H1)
   final int granularity;
+
   /// Símbolos a suscribir (máximo 2)
   final List<String> symbols;
+
   /// Temporalidad activa
   final String timeframe;
 
@@ -25,8 +30,8 @@ enum FeedConnectionState { disconnected, connecting, connected, reconnecting, er
 
 /// Modelo de mensaje entrante desde Deriv WS
 class DerivMessage {
-  final String? tick;
-  final String? ohlc;
+  final dynamic tick;
+  final Map<String, dynamic>? ohlc;
   final String? raw;
   final Map<String, dynamic>? params;
   final int? ts;
@@ -41,16 +46,20 @@ class DerivMessage {
 
   factory DerivMessage.fromJson(Map<String, dynamic> json) {
     return DerivMessage(
-      tick: json['tick'] as String?,
-      ohlc: json['ohlc'] as String?,
+      tick: json['tick'],
+      ohlc: json['ohlc'] is Map
+          ? (json['ohlc'] as Map).cast<String, dynamic>()
+          : null,
       raw: json['raw'] as String?,
-      params: json['params'] as Map<String, dynamic>?,
-      ts: json['ts'] as int?,
+      params: json['params'] is Map
+          ? (json['params'] as Map).cast<String, dynamic>()
+          : null,
+      ts: _toInt(json['ts']),
     );
   }
 }
 
-/// Modelo de vela (OHLC) - versión simplificada y autónoma
+/// Modelo de vela (OHLC)
 class Candle {
   final double open;
   final double high;
@@ -59,6 +68,7 @@ class Candle {
   final int openTime;
   final int closeTime;
   final bool isClosed;
+  final String? symbol;
 
   Candle({
     required this.open,
@@ -68,16 +78,24 @@ class Candle {
     required this.openTime,
     required this.closeTime,
     this.isClosed = false,
+    this.symbol,
   });
 
   factory Candle.fromJson(Map<String, dynamic> json) {
-    final open = (json['o'] ?? json['open'] ?? 0.0).toDouble();
-    final high = (json['h'] ?? json['high'] ?? 0.0).toDouble();
-    final low = (json['l'] ?? json['low'] ?? 0.0).toDouble();
-    final close = (json['c'] ?? json['close'] ?? 0.0).toDouble();
-    final openTime = (json['open_time'] ?? json['ot'] ?? 0).toInt();
-    final closeTime = (json['close_time'] ?? json['ct'] ?? 0).toInt();
-    final isClosed = json['closed'] == 1 || json['status'] == 'closed';
+    final open = _toDouble(json['o'] ?? json['open']);
+    final high = _toDouble(json['h'] ?? json['high']);
+    final low = _toDouble(json['l'] ?? json['low']);
+    final close = _toDouble(json['c'] ?? json['close']);
+    final openTime = _toInt(
+      json['open_time'] ?? json['ot'] ?? json['openTime'] ?? json['epoch'],
+    );
+    final closeTime = _toInt(
+      json['close_time'] ?? json['ct'] ?? json['closeTime'] ?? json['epoch'],
+    );
+    final isClosed = json['closed'] == 1 ||
+        json['closed'] == true ||
+        json['status'] == 'closed';
+    final symbol = (json['s'] ?? json['symbol'])?.toString();
 
     return Candle(
       open: open,
@@ -87,6 +105,7 @@ class Candle {
       openTime: openTime,
       closeTime: closeTime,
       isClosed: isClosed,
+      symbol: symbol,
     );
   }
 
@@ -98,6 +117,7 @@ class Candle {
     int? openTime,
     int? closeTime,
     bool? isClosed,
+    String? symbol,
   }) {
     return Candle(
       open: open ?? this.open,
@@ -107,6 +127,7 @@ class Candle {
       openTime: openTime ?? this.openTime,
       closeTime: closeTime ?? this.closeTime,
       isClosed: isClosed ?? this.isClosed,
+      symbol: symbol ?? this.symbol,
     );
   }
 
@@ -133,12 +154,16 @@ class Candle {
 class SspEngineState {
   /// Última señal generada (modelo SSP_Signal)
   final dynamic lastSignal;
+
   /// Estado de conexión
   final FeedConnectionState connectionState;
+
   /// Símbolos suscritos
   final Set<String> subscribedSymbols;
+
   /// Última señal por símbolo
   final Map<String, dynamic>? lastSignalBySymbol;
+
   /// Contador de velas desde última señal
   final Map<String, int> barsSinceLastSignal;
 
@@ -168,79 +193,283 @@ class SspEngineState {
   }
 }
 
-/// Controlador principal del feed WebSocket (versión simplificada, sin dependencias externas)
+/// Controlador principal del feed WebSocket (Deriv API v3, conexión real)
 class DerivFeedController {
   final DerivFeedConfig config;
-  // Estado simulado del canal WebSocket - en entorno real conectaría al WS de Deriv
-  Map<String, dynamic> _channelState = {};
-  SspEngineState _state = SspEngineState(
-    subscribedSymbols: {},
-  );
+
+  /// URL del WebSocket público de Deriv API v3 (si no se pasa, se construye con [config.appId])
+  final String? wsUrl;
+
+  WebSocket? _ws;
   Timer? _keepaliveTimer;
   Timer? _reconnectTimer;
-  final List<Candle> _candleBuffer = <Candle>[]; // buffer de velas recientes (últimas N)
+  int _reconnectAttempts = 0;
+  bool _manuallyDisconnected = false;
+
+  SspEngineState _state = SspEngineState(subscribedSymbols: {});
+
   final Map<String, List<Candle>> _symbolCandles = {};
+  final List<Candle> _candleBuffer = <Candle>[];
+  final Map<String, int> _openTimeBySymbol = {};
+  final Map<String, Candle> _lastCandleBySymbol = {};
   int _subscribedCount = 0;
+
+  final StreamController<Candle> _closedCandleController =
+      StreamController<Candle>.broadcast();
+  final StreamController<Candle> _liveCandleController =
+      StreamController<Candle>.broadcast();
+  final StreamController<SspEngineState> _stateController =
+      StreamController<SspEngineState>.broadcast();
+
+  static const int maxBuffer = 1000;
+  static const int maxSymbolCandles = 500;
+  static const int maxClosedPerSymbol = 1000;
+  static const Duration keepaliveInterval = Duration(seconds: 25);
 
   DerivFeedController({
     required this.config,
+    this.wsUrl,
   });
 
   /// Estado actual del controlador
   SspEngineState get state => _state;
 
+  /// Stream de cambios de estado de conexión
+  Stream<SspEngineState> get stateStream => _stateController.stream;
+
   /// Stream de velas cerradas (para el motor de análisis)
-  Stream<Candle> get closedCandleStream {
-    // Retornamos velas del buffer que estén cerradas
-    return Stream.periodic(const Duration(milliseconds: 100))
-        .map((_) {
-          // Recorrer buffer en reverse para encontrar la primera cerrada
-          for (int i = _candleBuffer.length - 1; i >= 0; i--) {
-            final c = _candleBuffer[i];
-            if (c.isClosed) return c;
-          }
-          // No hay velas cerradas aún
-          return null;
-        })
-        .where((c) => c != null)
-        .cast<Candle>();
-  }
+  Stream<Candle> get closedCandleStream => _closedCandleController.stream;
 
   /// Stream de velas en formación (vivas, aún no cerradas)
-  Stream<Candle> get liveCandleStream {
-    return Stream.periodic(const Duration(milliseconds: 100))
-        .map((_) {
-          for (int i = _candleBuffer.length - 1; i >= 0; i--) {
-            final c = _candleBuffer[i];
-            if (!c.isClosed) return c;
-          }
-          // No hay velas vivas
-          return null;
-        })
-        .where((c) => c != null)
-        .cast<Candle>();
-  }
+  Stream<Candle> get liveCandleStream => _liveCandleController.stream;
 
   /// Conectar al WebSocket público de Deriv API v3
-  /// (Versión simplificada: no requiere package:web_socket_channel)
   Future<void> connect() async {
-    _state = _state.copyWith(connectionState: FeedConnectionState.connecting);
-    // Simulación - en entorno real conectaría al WS de Deriv
-    await Future.delayed(const Duration(milliseconds: 100));
-    _state = _state.copyWith(connectionState: FeedConnectionState.connected);
-    _subscribedCount = 0;
-    await _subscribeSymbols();
-    _startKeepalive();
+    _manuallyDisconnected = false;
+    _reconnectTimer?.cancel();
+
+    _setState(_state.copyWith(connectionState: FeedConnectionState.connecting));
+
+    try {
+      final socket = await WebSocket.connect(
+        wsUrl ??
+            'wss://ws.derivws.com/websocket/v3?app_id=${config.appId}',
+      );
+      _ws = socket;
+      _reconnectAttempts = 0;
+
+      socket.listen(
+        _onData,
+        onError: _onWsError,
+        onDone: _onWsDone,
+        cancelOnError: false,
+      );
+
+      _setState(_state.copyWith(
+        connectionState: FeedConnectionState.connected,
+        subscribedSymbols: _subscribedSymbols(),
+      ));
+      _subscribedCount = 0;
+      await _subscribeSymbols();
+      _startKeepalive();
+    } catch (e) {
+      _setState(_state.copyWith(connectionState: FeedConnectionState.error));
+      _scheduleReconnect();
+    }
+  }
+
+  Set<String> _subscribedSymbols() {
+    return _symbolCandles.keys.toSet();
+  }
+
+  void _setState(SspEngineState newState) {
+    _state = newState;
+    if (!_stateController.isClosed) _stateController.add(_state);
+  }
+
+  void _onData(dynamic event) {
+    try {
+      final decoded = event is String ? jsonDecode(event) : event;
+      if (decoded is Map) {
+        handleMessage(decoded.cast<String, dynamic>());
+      }
+    } catch (_) {
+      // Ignorar mensajes no JSON
+    }
+  }
+
+  void _onWsError(Object error) {
+    _setState(_state.copyWith(connectionState: FeedConnectionState.error));
+    _scheduleReconnect();
+  }
+
+  void _onWsDone() {
+    _ws = null;
+    if (!_manuallyDisconnected) {
+      _setState(_state.copyWith(connectionState: FeedConnectionState.reconnecting));
+      _scheduleReconnect();
+    } else {
+      _setState(_state.copyWith(connectionState: FeedConnectionState.disconnected));
+    }
+  }
+
+  /// Manejo de mensaje entrante desde el WebSocket
+  void handleMessage(Map<String, dynamic> event) {
+    final msgType = event['msg_type']?.toString();
+
+    switch (msgType) {
+      case 'ohlc':
+        final ohlc = event['ohlc'];
+        if (ohlc is Map) {
+          _processOhlc(ohlc.cast<String, dynamic>());
+        }
+        break;
+      case 'candles':
+        _processCandlesHistory(event);
+        break;
+      case 'tick':
+        _processTick(event);
+        break;
+      case 'pong':
+        // keepalive ok
+        break;
+      case 'subscribe':
+        // confirmación de suscripción
+        break;
+      case 'error':
+        _setState(_state.copyWith(connectionState: FeedConnectionState.error));
+        break;
+      default:
+        // ignorar
+        break;
+    }
+  }
+
+  /// Procesar mensaje OHLC (vela)
+  void _processOhlc(Map<String, dynamic> ohlc) {
+    final symbol =
+        (ohlc['symbol'] ?? ohlc['s'] ?? 'UNKNOWN').toString();
+    final openTime = _toInt(ohlc['open_time'] ?? ohlc['epoch']);
+
+    final candle = Candle.fromJson({
+      ...ohlc,
+      'symbol': symbol,
+      'open_time': openTime,
+      'close_time': _toInt(ohlc['close_time'] ?? ohlc['epoch'] ?? openTime),
+    });
+
+    // Vela viva
+    _emitLive(candle.copyWith(isClosed: false, symbol: symbol));
+
+    final prevOpen = _openTimeBySymbol[symbol];
+    final prev = _lastCandleBySymbol[symbol];
+
+    if (prevOpen != null && openTime != prevOpen && prev != null) {
+      // La vela anterior se cerró al abrir una nueva
+      final closed = prev.copyWith(
+        isClosed: true,
+        closeTime: openTime,
+        symbol: symbol,
+      );
+      _appendClosed(symbol, closed);
+    }
+
+    _openTimeBySymbol[symbol] = openTime;
+    _lastCandleBySymbol[symbol] = candle.copyWith(isClosed: false, symbol: symbol);
+  }
+
+  /// Procesar histórico inicial `candles`
+  void _processCandlesHistory(Map<String, dynamic> event) {
+    final symbol =
+        (event['symbol'] ?? 'UNKNOWN').toString();
+    final list = event['candles'];
+    if (list is! List) return;
+
+    final candles = list
+        .whereType<Map>()
+        .map((e) => Candle.fromJson(e.cast<String, dynamic>()))
+        .toList()
+      ..sort((a, b) => a.openTime.compareTo(b.openTime));
+
+    for (var i = 0; i < candles.length; i++) {
+      final c = candles[i];
+      final isLast = i == candles.length - 1;
+      if (isLast) {
+        // última vela puede estar en formación
+        final live = c.copyWith(isClosed: false, symbol: symbol);
+        _lastCandleBySymbol[symbol] = live;
+        _openTimeBySymbol[symbol] = c.openTime;
+        _emitLive(live);
+        _addSymbolCandle(symbol, live);
+      } else {
+        _appendClosed(symbol, c.copyWith(isClosed: true, symbol: symbol));
+      }
+    }
+  }
+
+  /// Procesar tick para vela viva
+  void _processTick(Map<String, dynamic> event) {
+    final tick = event['tick'];
+    if (tick is! Map) return;
+    final symbol = (tick['symbol'] ?? 'UNKNOWN').toString();
+    final quote = _toDouble(tick['quote']);
+    final epoch = _toInt(tick['epoch']);
+
+    final prev = _lastCandleBySymbol[symbol];
+    final live = (prev ??
+            Candle(
+              open: quote,
+              high: quote,
+              low: quote,
+              close: quote,
+              openTime: epoch,
+              closeTime: epoch,
+              symbol: symbol,
+            ))
+        .copyWith(
+      close: quote,
+      high: max(prev?.high ?? quote, quote),
+      low: min(prev?.low ?? quote, quote),
+      closeTime: epoch,
+      isClosed: false,
+      symbol: symbol,
+    );
+    _lastCandleBySymbol[symbol] = live;
+    _emitLive(live);
+  }
+
+  void _emitLive(Candle candle) {
+    // actualizar buffer principal
+    _candleBuffer.removeWhere((c) =>
+        c.symbol == candle.symbol && c.openTime == candle.openTime && !c.isClosed);
+    _candleBuffer.add(candle);
+    if (_candleBuffer.length > maxBuffer) _candleBuffer.removeAt(0);
+    if (!_liveCandleController.isClosed) _liveCandleController.add(candle);
+  }
+
+  void _appendClosed(String symbol, Candle closed) {
+    _candleBuffer.add(closed);
+    if (_candleBuffer.length > maxBuffer) _candleBuffer.removeAt(0);
+    _addSymbolCandle(symbol, closed);
+    if (!_closedCandleController.isClosed) _closedCandleController.add(closed);
+  }
+
+  void _addSymbolCandle(String symbol, Candle candle) {
+    final list = _symbolCandles.putIfAbsent(symbol, () => []);
+    list.add(candle);
+    final maxLen = candle.isClosed ? maxClosedPerSymbol : maxSymbolCandles;
+    if (list.length > maxLen) list.removeAt(0);
+    _subscribedCount = _symbolCandles.length;
   }
 
   /// Suscribirse a los símbolos configurados
   Future<void> _subscribeSymbols() async {
-    // Limpiamos suscripciones previas primero
     await _unsubscribeAll();
 
-    // Suscribirse a cada símbolo (máximo 2 por la regla de Deriv)
-    for (int i = 0; i < config.symbols.length && i < 2; i++) {
-      final symbol = config.symbols[i];
+    final symbols = config.symbols.take(2).toList();
+    final targets = symbols.isEmpty ? const ['BOOM1000'] : symbols;
+
+    for (final symbol in targets) {
       final subscribeMsg = {
         'ticks_history': symbol,
         'adjust_start_time': 1,
@@ -250,160 +479,64 @@ class DerivFeedController {
         'granularity': config.granularity,
         'subscribe': 1,
       };
-
-      _channelState['lastSubscribe'] = subscribeMsg;
-      // Inicializar buffer de velas por símbolo
-      if (!_symbolCandles.containsKey(symbol)) {
-        _symbolCandles[symbol] = [];
-      }
+      _send(subscribeMsg);
+      _symbolCandles.putIfAbsent(symbol, () => []);
       _subscribedCount++;
     }
 
-    // Si no hay símbolos, suscrito al predeterminado
-    if (config.symbols.isEmpty) {
-      const defaultSymbol = 'BOOM1000'; // o CRASH1000 por defecto
-      final subscribeMsg = {
-        'ticks_history': defaultSymbol,
-        'adjust_start_time': 1,
-        'count': 1500,
-        'end': 'latest',
-        'style': 'candles',
-        'granularity': config.granularity,
-        'subscribe': 1,
-      };
-      _channelState['lastSubscribe'] = subscribeMsg;
-      if (!_symbolCandles.containsKey(defaultSymbol)) {
-        _symbolCandles[defaultSymbol] = [];
-      }
-      _subscribedCount++;
-    }
+    _setState(_state.copyWith(subscribedSymbols: _subscribedSymbols()));
   }
 
   /// Desuscribir todos los símbolos
   Future<void> _unsubscribeAll() async {
-    _channelState = {};
+    _send({'forget_all': 'candles'});
+    _send({'forget_all': 'ticks'});
     _symbolCandles.clear();
+    _openTimeBySymbol.clear();
+    _lastCandleBySymbol.clear();
     _subscribedCount = 0;
   }
 
-  /// Manejo de mensaje entrante desde el WebSocket
-  void handleMessage(dynamic event) {
-    if (event is! Map) return;
-    final ohlc = event['ohlc'];
-    if (ohlc is Map<String, dynamic>) {
-      _processOhlcMessage(ohlc);
+  void _send(Map<String, dynamic> msg) {
+    final ws = _ws;
+    if (ws != null && ws.readyState == WebSocket.open) {
+      ws.add(jsonEncode(msg));
     }
   }
 
-  /// Procesar mensaje OHLC (vela)
-  void _processOhlcMessage(Map<String, dynamic> ohlc) {
-    final symbol = ohlc['s'] as String? ?? 'UNKNOWN';
-    final candle = Candle.fromJson(ohlc);
-
-    // Añadir al buffer principal
-    _candleBuffer.add(candle);
-    // Mantener solo las últimas N velas (para memoria finito)
-    const maxBuffer = 1000;
-    if (_candleBuffer.length > maxBuffer) {
-      _candleBuffer.removeAt(0);
-    }
-
-    // Añadir al buffer por símbolo
-    if (!_symbolCandles.containsKey(symbol)) {
-      _symbolCandles[symbol] = [];
-    }
-    _symbolCandles[symbol]!.add(candle);
-    const maxSymbolCandles = 500;
-    if (_symbolCandles[symbol]!.length > maxSymbolCandles) {
-      _symbolCandles[symbol]!.removeAt(0);
-    }
-
-    // Lógica de detección de cierre de vela
-    _checkAndEmitClosedCandle(candle, symbol);
-  }
-
-  /// Verificar y emitir vela cerrada cuando corresponde
-  void _checkAndEmitClosedCandle(Candle newCandle, String symbol) {
-    // Caso 1: Si el open_time de la nueva vela es diferente al de la primera en buffer,
-    // significa que la primera vela se cerró y abrió una nueva
-    if (_candleBuffer.length >= 2) {
-      final firstCandle = _candleBuffer.first;
-      final secondCandle = _candleBuffer[1];
-
-      // Si el open_time cambió, la vela anterior se cierra
-      if (firstCandle.openTime != secondCandle.openTime &&
-          !firstCandle.isClosed) {
-        // Usamos copyWith para crear una versión cerrada
-        final closedCandle = firstCandle.copyWith(isClosed: true);
-        _onCandleClosed(closedCandle, symbol);
-      }
-    }
-
-    // Caso 2: Marcar la vela en formación como no cerrada por defecto
-    // La vela recién llegada es "viva" hasta que llegue la siguiente
-    // newCandle.isClosed = false; // isClosed es final, no se puede asignar
-
-    // Señalizar que hay nueva vela (para UI)
-    // newCandleAvailable?.call(newCandle);
-  }
-
-  /// Callback cuando una vela se cierra oficialmente
-  void _onCandleClosed(Candle closedCandle, String symbol) {
-    // _onCandleClosedStream?.call(closedCandle, symbol);
-
-    // Mantener historial de velas cerradas por símbolo
-    if (!_symbolCandles.containsKey(symbol)) {
-      _symbolCandles[symbol] = [];
-    }
-    _symbolCandles[symbol]!.add(closedCandle);
-    // Mantener solo velas cerradas relevantes (últimas 200)
-    const maxClosed = 200;
-    if (_symbolCandles[symbol]!.length > maxClosed) {
-      _symbolCandles[symbol]!.removeAt(0);
-    }
-
-    // emitir al motor SSP: agregar esta vela al procesamiento
-    // final result = sspEngine.onCandleClosed(closedCandle, symbol);
-    // addCandleClosed?.call(result);
-  }
-
-  /// Mantener la conexión viva enviando ping cada 25 segundos
+  /// Mantener la conexión viva enviando ping
   void _startKeepalive() {
     _keepaliveTimer?.cancel();
-    _keepaliveTimer = Timer.periodic(const Duration(seconds: 25), (_) {
-      // En entorno self-contained, solo registramos el ping
-      // ignore: avoid_print
-      // print('${DateTime.now().toIso8601String()} - DerivFeed: Ping enviado');
+    _keepaliveTimer = Timer.periodic(keepaliveInterval, (_) {
+      _send({'ping': 1});
     });
   }
 
-  /// Reconectar con backoff exponencial (1, 2, 4, 8, 16, 30s máx)
-  Future<void> reConnect() async {
+  void _scheduleReconnect() {
+    if (_manuallyDisconnected) return;
     _reconnectTimer?.cancel();
-
-    _reconnectTimer = Timer.periodic(const Duration(seconds: 1), (_) async {
-      // Intentar reconectar después de 1 segundo
-      // ignore: avoid_print
-      // print('${DateTime.now().toIso8601String()} - DerivFeed: Intentando reconexión...');
-      try {
-        await connect();
-        _reconnectTimer?.cancel();
-      } catch (e) {
-        // ignore: avoid_print
-        // print('${DateTime.now().toIso8601String()} - DerivFeed: Reconexión fallida: $e');
-      }
+    final attempt = _reconnectAttempts++;
+    final seconds = min(pow2(attempt), 30);
+    _setState(_state.copyWith(connectionState: FeedConnectionState.reconnecting));
+    _reconnectTimer = Timer(Duration(seconds: seconds), () async {
+      await _ws?.close();
+      _ws = null;
+      await connect();
     });
+  }
+
+  int pow2(int n) {
+    if (n <= 0) return 1;
+    var v = 1;
+    for (var i = 0; i < n; i++) {
+      v *= 2;
+    }
+    return v;
   }
 
   /// Suscribirse a un símbolo específico (después de la conexión inicial)
   Future<void> subscribeSymbol(String symbol) async {
-    if (_channelState.isEmpty) {
-      // ignore: avoid_print
-      print('${DateTime.now().toIso8601String()} - DerivFeed: WS no conectado, no se puede Suscribir a $symbol');
-      return;
-    }
-
-    final subscribeMsg = {
+    _send({
       'ticks_history': symbol,
       'adjust_start_time': 1,
       'count': 1500,
@@ -411,34 +544,24 @@ class DerivFeedController {
       'style': 'candles',
       'granularity': config.granularity,
       'subscribe': 1,
-    };
-
-    _channelState['lastSubscribe'] = subscribeMsg;
-
-    // Inicializar buffer si no existe
-    if (!_symbolCandles.containsKey(symbol)) {
-      _symbolCandles[symbol] = [];
-    }
+    });
+    _symbolCandles.putIfAbsent(symbol, () => []);
     _subscribedCount++;
+    _setState(_state.copyWith(subscribedSymbols: _subscribedSymbols()));
   }
 
   /// Desuscribirse de un símbolo
   Future<void> unsubscribeSymbol(String symbol) async {
-    if (_channelState.isEmpty) return;
-
-    // Remover del buffer por símbolo
-    if (_symbolCandles.containsKey(symbol)) {
-      _symbolCandles.remove(symbol);
-    }
-    if (_subscribedCount > 0) {
-      _subscribedCount--;
-    }
+    _symbolCandles.remove(symbol);
+    _openTimeBySymbol.remove(symbol);
+    _lastCandleBySymbol.remove(symbol);
+    if (_subscribedCount > 0) _subscribedCount--;
+    _setState(_state.copyWith(subscribedSymbols: _subscribedSymbols()));
   }
 
   /// Obtener las últimas N velas cerradas para un símbolo
   List<Candle> getClosedCandles(String symbol, {int count = 100}) {
     final candles = _symbolCandles[symbol] ?? [];
-    // Filtrar solo las cerradas y tomar las últimas N
     final closed = candles.where((c) => c.isClosed).toList();
     return closed.length > count
         ? closed.sublist(closed.length - count)
@@ -448,11 +571,8 @@ class DerivFeedController {
   /// Obtener la última vela cerrada para un símbolo
   Candle? getLastClosedCandle(String symbol) {
     final candles = _symbolCandles[symbol] ?? [];
-    // Buscar desde el final hacia el principio
     for (int i = candles.length - 1; i >= 0; i--) {
-      if (candles[i].isClosed) {
-        return candles[i];
-      }
+      if (candles[i].isClosed) return candles[i];
     }
     return null;
   }
@@ -460,35 +580,65 @@ class DerivFeedController {
   /// Obtener la última vela en formación (viva) para un símbolo
   Candle? getLastLiveCandle(String symbol) {
     final candles = _symbolCandles[symbol] ?? [];
-    // Buscar desde el final hacia el principio
     for (int i = candles.length - 1; i >= 0; i--) {
-      if (!candles[i].isClosed) {
-        return candles[i];
-      }
+      if (!candles[i].isClosed) return candles[i];
     }
     return null;
   }
 
   /// Verificar si estamos suscritos a un símbolo
-  bool isSubscribed(String symbol) {
-    return _symbolCandles.keys.contains(symbol);
-  }
+  bool isSubscribed(String symbol) => _symbolCandles.containsKey(symbol);
 
   /// Obtener cantidad de símbolos suscritos
   int get subscribedCount => _subscribedCount;
 
   /// Obtener todas las velas (cerradas + vivas) para un símbolo
-  List<Candle> getAllCandles(String symbol) {
-    return _symbolCandles[symbol] ?? [];
+  List<Candle> getAllCandles(String symbol) => _symbolCandles[symbol] ?? [];
+
+  /// Reconectar
+  Future<void> reConnect() async {
+    await _ws?.close();
+    _ws = null;
+    await connect();
   }
 
   /// Desconectar limpiamente el WebSocket
   Future<void> disconnect() async {
+    _manuallyDisconnected = true;
     _keepaliveTimer?.cancel();
     _reconnectTimer?.cancel();
-    _channelState = {};
-    _state = _state.copyWith(connectionState: FeedConnectionState.disconnected);
+    await _unsubscribeAll();
+    await _ws?.close();
+    _ws = null;
+    _candleBuffer.clear();
     _symbolCandles.clear();
     _subscribedCount = 0;
+    _setState(_state.copyWith(
+      connectionState: FeedConnectionState.disconnected,
+      subscribedSymbols: {},
+    ));
   }
+
+  /// Liberar recursos
+  Future<void> dispose() async {
+    await disconnect();
+    await _closedCandleController.close();
+    await _liveCandleController.close();
+    await _stateController.close();
+  }
+}
+
+double _toDouble(dynamic v) {
+  if (v == null) return 0.0;
+  if (v is num) return v.toDouble();
+  if (v is String) return double.tryParse(v) ?? 0.0;
+  return 0.0;
+}
+
+int _toInt(dynamic v) {
+  if (v == null) return 0;
+  if (v is int) return v;
+  if (v is num) return v.toInt();
+  if (v is String) return int.tryParse(v) ?? 0;
+  return 0;
 }

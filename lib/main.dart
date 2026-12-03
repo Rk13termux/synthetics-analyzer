@@ -24,18 +24,25 @@ void main() async {
   final engine = SspEngine(
     params: SymbolParams(),
     monitoredSymbols: feedController.config.symbols,
-  );
-
-  final foregroundTask = SspForegroundTask(
-    feedController: feedController,
-    engine: engine,
+    timeframe: feedController.config.timeframe,
   );
 
   final journal = SspJournal();
 
-  // Conectar el feed (versión simplificada no requiere credenciales)
+  final foregroundTask = SspForegroundTask(
+    feedController: feedController,
+    engine: engine,
+    journal: journal,
+  );
+
+  // Conectar el feed real a Deriv API v3
   await feedController.connect();
   await foregroundTask.start();
+
+  // Velas cerradas -> motor SSP
+  feedController.closedCandleStream.listen((candle) {
+    engine.addCandleClosed(candle, candle.symbol ?? '');
+  });
 
   runApp(SspCockpitApp(
     feedController: feedController,

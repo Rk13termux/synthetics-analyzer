@@ -1,52 +1,107 @@
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/deriv_feed.dart';
 import '../engine/ssp_engine.dart';
 
 /// Controlador del foreground task (notificación persistente "Centinela SSP activo").
-///
-/// Implementación mínima y autocontenida: no requiere paquetes de
-/// notificaciones/foreground externos para compilar.
 class SspForegroundTask {
   static const String notificationChannelId = 'ssp_centinel';
   static const String notificationChannelName = 'Centinela SSP';
+  static const int notificationId = 1;
 
   final DerivFeedController feedController;
   final SspEngine engine;
+  final SspJournal? journal;
+  final FlutterLocalNotificationsPlugin _notifications =
+      FlutterLocalNotificationsPlugin();
   bool _isRunning = false;
+  StreamSubscription<SspSignal>? _signalSub;
+  int _notifSeq = notificationId;
 
   SspForegroundTask({
     required this.feedController,
     required this.engine,
+    this.journal,
   });
 
   /// Iniciar el foreground task
   Future<void> start() async {
     _isRunning = true;
+    await _initNotifications();
+    _setupSignalListener();
+  }
+
+  Future<void> _initNotifications() async {
+    const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
+    await _notifications.initialize(const InitializationSettings(android: androidInit));
+
+    final androidImpl = _notifications
+        .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+    await androidImpl?.requestNotificationsPermission();
+    await androidImpl?.createNotificationChannel(const AndroidNotificationChannel(
+      notificationChannelId,
+      notificationChannelName,
+      description: 'Centinela SSP activo',
+      importance: Importance.high,
+      playSound: true,
+      enableVibration: true,
+    ));
+  }
+
+  /// Configurar listener de señales del motor SSP
+  void _setupSignalListener() {
+    _signalSub?.cancel();
+    _signalSub = engine.onSignal.listen(onSignalGenerated);
   }
 
   /// Manejar señal generada por el motor
-  void onSignalGenerated(dynamic signal) {
+  void onSignalGenerated(SspSignal signal) {
     // Formato de payload de notificación:
     // "CRASH900 SELL 4/4 | E:17538.5 SL:17592.0 TP:17498.0 | lote 0.32 | vence en 3 velas M5"
-    final symbol = signal.symbol as String;
-    final direction = signal.direction as String;
-    final entry = (signal.entry as num).toDouble();
-    final sl = (signal.sl as num).toDouble();
-    final tp = (signal.tp as num).toDouble();
-    final lot = (signal.lot as num).toDouble();
-
     final payload =
-        '$symbol $direction ${_formatDouble(entry)} SL:${_formatDouble(sl)} TP:${_formatDouble(tp)} | lote $lot | vence en ${engine.params.alertWindowBars} velas M5';
+        '${signal.symbol} ${signal.direction} ${_formatDouble(signal.entry)} SL:${_formatDouble(signal.sl)} TP:${_formatDouble(signal.tp)} | lote ${_formatDouble(signal.lot)} | vence en ${engine.params.alertWindowBars} velas M5';
+
+    // Guardar en journal
+    journal?.addSignal(<String, dynamic>{
+      'ts': signal.timestamp,
+      'symbol': signal.symbol,
+      'tf': signal.timeframe,
+      'dir': signal.direction,
+      'entry': signal.entry,
+      'sl': signal.sl,
+      'tp': signal.tp,
+      'lot': signal.lot,
+      'score': signal.score,
+      'smc': signal.smc,
+      'locks': signal.locks,
+    });
 
     showNotification(payload);
   }
 
-  /// Mostrar notificación de señal (punto de extensión)
+  /// Mostrar notificación de señal Android real
   Future<void> showNotification(String payload) async {
-    // No-op en implementación mínima.
+    const androidDetails = AndroidNotificationDetails(
+      notificationChannelId,
+      notificationChannelName,
+      importance: Importance.high,
+      priority: Priority.high,
+      playSound: true,
+      enableVibration: true,
+      ongoing: false,
+      showWhen: true,
+    );
+    await _notifications.show(
+      _notifSeq++,
+      'SSP Cockpit - Señal',
+      payload,
+      const NotificationDetails(android: androidDetails),
+      payload: payload,
+    );
   }
 
   /// Formatear double de forma consistente
@@ -55,6 +110,9 @@ class SspForegroundTask {
   /// Detener el foreground task
   Future<void> stop() async {
     _isRunning = false;
+    await _signalSub?.cancel();
+    _signalSub = null;
+    await _notifications.cancelAll();
   }
 
   /// Verificar si el task está corriendo

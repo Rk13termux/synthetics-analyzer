@@ -46,12 +46,12 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage>
     with SingleTickerProviderStateMixin {
-  late final FeedConnectionState _connectionState = FeedConnectionState.disconnected;
-  late final int _locksCount = 0;
-  late final double _scoreValue = 0.0;
-  late final int _smcPoints = 0;
-  late final bool _pdOk = false;
-  late final bool _htfUp = false;
+  late FeedConnectionState _connectionState = FeedConnectionState.disconnected;
+  late int _locksCount = 0;
+  late double _scoreValue = 0.0;
+  late int _smcPoints = 0;
+  late bool _pdOk = false;
+  late bool _htfUp = false;
 
   @override
   void initState() {
@@ -65,23 +65,24 @@ class _HomePageState extends State<HomePage>
 
   void _listenToFeed() {
     // Escuchar estado de conexión
-    // _feedController.state.listen((state) {
-    //   setState(() => _connectionState = state.connectionState);
-    // });
+    widget.feedController.stateStream.listen((state) {
+      if (!mounted) return;
+      setState(() => _connectionState = state.connectionState);
+    });
   }
 
   void _listenToEngine() {
     // Escuchar señales y estado del engine
-    // _engine.lastSignal.listen((signal) {
-    //   setState(() {
-    //     _symbol = signal.symbol;
-    //     _locksCount = signal.locks;
-    //     _scoreValue = signal.score.toDouble();
-    //     _smcPoints = signal.smc;
-    //     _pdOk = signal.pd == 1;
-    //     _lastSignalTime = DateTime.now();
-    //   });
-    // });
+    widget.engine.onSignal.listen((signal) {
+      if (!mounted) return;
+      setState(() {
+        _locksCount = signal.locks;
+        _scoreValue = signal.score.toDouble();
+        _smcPoints = signal.smc;
+        _pdOk = signal.pd == 1;
+        _htfUp = widget.engine.htfAFavor;
+      });
+    });
   }
 
   /// Construir tarjeta de estado (semáforo)

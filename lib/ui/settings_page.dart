@@ -49,6 +49,8 @@ class _SettingsPageState extends State<SettingsPage> {
     await _settings.saveAllParams(<String, dynamic>{'appId': appId});
     // Aplicar al feed actual sin reconstruirlo
     widget.feedController.config.appId = appId;
+    // Reconectar con el nuevo app_id
+    await widget.feedController.reConnect();
     if (!mounted) return;
     setState(() => _saving = false);
 
