@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/deriv_feed.dart';
@@ -11,16 +11,12 @@ import '../engine/ssp_engine.dart';
 class SspForegroundTask {
   static const String notificationChannelId = 'ssp_centinel';
   static const String notificationChannelName = 'Centinela SSP';
-  static const int notificationId = 1;
 
   final DerivFeedController feedController;
   final SspEngine engine;
   final SspJournal? journal;
-  final FlutterLocalNotificationsPlugin _notifications =
-      FlutterLocalNotificationsPlugin();
   bool _isRunning = false;
   StreamSubscription<SspSignal>? _signalSub;
-  int _notifSeq = notificationId;
 
   SspForegroundTask({
     required this.feedController,
@@ -31,25 +27,7 @@ class SspForegroundTask {
   /// Iniciar el foreground task
   Future<void> start() async {
     _isRunning = true;
-    await _initNotifications();
     _setupSignalListener();
-  }
-
-  Future<void> _initNotifications() async {
-    const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
-    await _notifications.initialize(const InitializationSettings(android: androidInit));
-
-    final androidImpl = _notifications
-        .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
-    await androidImpl?.requestNotificationsPermission();
-    await androidImpl?.createNotificationChannel(const AndroidNotificationChannel(
-      notificationChannelId,
-      notificationChannelName,
-      description: 'Centinela SSP activo',
-      importance: Importance.high,
-      playSound: true,
-      enableVibration: true,
-    ));
   }
 
   /// Configurar listener de señales del motor SSP
@@ -83,25 +61,10 @@ class SspForegroundTask {
     showNotification(payload);
   }
 
-  /// Mostrar notificación de señal Android real
+  /// Sonido/vibración de alerta sin paquete externo
   Future<void> showNotification(String payload) async {
-    const androidDetails = AndroidNotificationDetails(
-      notificationChannelId,
-      notificationChannelName,
-      importance: Importance.high,
-      priority: Priority.high,
-      playSound: true,
-      enableVibration: true,
-      ongoing: false,
-      showWhen: true,
-    );
-    await _notifications.show(
-      _notifSeq++,
-      'SSP Cockpit - Señal',
-      payload,
-      const NotificationDetails(android: androidDetails),
-      payload: payload,
-    );
+    await SystemSound.play(SystemSoundType.alert);
+    await HapticFeedback.vibrate();
   }
 
   /// Formatear double de forma consistente
@@ -112,7 +75,6 @@ class SspForegroundTask {
     _isRunning = false;
     await _signalSub?.cancel();
     _signalSub = null;
-    await _notifications.cancelAll();
   }
 
   /// Verificar si el task está corriendo

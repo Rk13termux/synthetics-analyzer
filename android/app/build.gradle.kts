@@ -12,6 +12,7 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+        // sin desugaring extra
     }
 
     defaultConfig {
@@ -47,3 +48,4 @@ kotlin {
 flutter {
     source = "../.."
 }
+
