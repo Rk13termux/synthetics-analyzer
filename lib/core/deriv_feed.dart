@@ -91,6 +91,26 @@ class Candle {
     );
   }
 
+  Candle copyWith({
+    double? open,
+    double? high,
+    double? low,
+    double? close,
+    int? openTime,
+    int? closeTime,
+    bool? isClosed,
+  }) {
+    return Candle(
+      open: open ?? this.open,
+      high: high ?? this.high,
+      low: low ?? this.low,
+      close: close ?? this.close,
+      openTime: openTime ?? this.openTime,
+      closeTime: closeTime ?? this.closeTime,
+      isClosed: isClosed ?? this.isClosed,
+    );
+  }
+
   double get body => close - open;
   double get bodyDir => close - open;
   double get range => high - low;
@@ -177,7 +197,8 @@ class DerivFeedController {
             return;
           }
         }
-        yield* const <Cicle>[].asStream(); // ninguna cerrada aún - yield empty
+        //yield* const []; // ninguna cerrada aún - yield empty
+        return; // Return null effectively
       },
     ).where((c) => c != null).map((c) => c!);
   }
@@ -193,7 +214,8 @@ class DerivFeedController {
             return;
           }
         }
-        yield* const <Cicle>[].asStream(); // ninguna cerrada aún
+        //yield* const []; // ninguna cerrada aún
+        return;
       },
     ).where((c) => c != null).map((c) => c!);
   }
@@ -342,6 +364,27 @@ class DerivFeedController {
 
     // Señalizar que hay nueva vela (para UI)
     // newCandleAvailable?.call(newCandle);
+  }
+
+  /// Candle con método copyWith para actualizar campos
+  Candle copyWith({
+    double? open,
+    double? high,
+    double? low,
+    double? close,
+    int? openTime,
+    int? closeTime,
+    bool? isClosed,
+  }) {
+    return Candle(
+      open: open ?? this.open,
+      high: high ?? this.high,
+      low: low ?? this.low,
+      close: close ?? this.close,
+      openTime: openTime ?? this.openTime,
+      closeTime: closeTime ?? this.closeTime,
+      isClosed: isClosed ?? this.isClosed,
+    );
   }
 
   /// Callback cuando una vela se cierra oficialmente
