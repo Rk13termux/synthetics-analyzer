@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
 
 import '../../engine/ssp_engine.dart';
 import '../../core/deriv_feed.dart';
+import '../../services/sss_service.dart';
 
 /// Página de gráfico con velas M5 y overlays de análisis SSP
 class ChartPage extends StatefulWidget {
@@ -11,11 +11,11 @@ class ChartPage extends StatefulWidget {
   final SspForegroundTask foregroundTask;
 
   const ChartPage({
-    Key? key,
+    super.key,
     required this.feedController,
     required this.engine,
     required this.foregroundTask,
-  }) : super(key: key);
+  });
 
   @override
   State<ChartPage> createState() => _ChartPageState();
@@ -25,12 +25,8 @@ class _ChartPageState extends State<ChartPage>
     with SingleTickerProviderStateMixin {
   late PageController _pageController;
   late TabController _tabController;
-  late List<Candle> _recentCandles = [];
-  late Candle? _liveCandle;
-  late double _lastSwingHigh = 0;
-  late double _lastSwingLow = 0;
-  late Set<OverlayType> _activeOverlays = {};
-  int _selectedSymbolIndex = 0;
+  final List<Candle> _recentCandles = [];
+  final Set<OverlayType> _activeOverlays = {};
   final List<String> _symbols = [];
 
   @override
@@ -38,7 +34,7 @@ class _ChartPageState extends State<ChartPage>
     super.initState();
     _pageController = PageController();
     _tabController = TabController(vsync: this, length: 2);
-    _symbols = List.from(widget.engine.monitoredSymbols);
+    _symbols.addAll(widget.engine.monitoredSymbols);
     _listenToEngine();
     _listenToFeed();
   }
@@ -59,7 +55,7 @@ class _ChartPageState extends State<ChartPage>
 
   void _listenToFeed() {
     // Escuchar velas cerradas del feed
-    _feedController.closedCandleStream.listen((Candle candle) {
+    widget.feedController.closedCandleStream.listen((Candle candle) {
       setState(() {
         _recentCandles.add(candle);
         // Mantener solo últimas 200 velas cerradas
@@ -68,42 +64,35 @@ class _ChartPageState extends State<ChartPage>
     });
 
     // Escuchar velas en formación (vivas)
-    _feedController.liveCandleStream.listen((Candle candle) {
-      setState(() => _liveCandle = candle);
+    widget.feedController.liveCandleStream.listen((Candle candle) {
+      // Actualizar UI con la vela viva
+      setState(() {});
     });
   }
 
   /// Determinar tipos de overlay basados en el estado actual del engine
   Set<OverlayType> _calcularOverlays() {
     final overlays = <OverlayType>{};
+    final sspEngine = widget.engine;
 
     // 1. FVG vigentes
-    if (widget.engine is SspEngine) {
-      final sspEngine = widget.engine as SspEngine;
-      // Verificar FVG activos - acceso simplificado
-      if (sspEngine._activeFvgCount > 0) {
-        overlays.add(OverlayType.fvg);
-      }
+    if (sspEngine.activeFvgCount > 0) {
+      overlays.add(OverlayType.fvg);
     }
 
     // 2. Order Blocks vigentes
-    if (widget.engine is SspEngine) {
-      final sspEngine = widget.engine as SspEngine;
-      if (sspEngine._activeObCount > 0) {
-        overlays.add(OverlayType.orderBlock);
-      }
+    if (sspEngine.activeObCount > 0) {
+      overlays.add(OverlayType.orderBlock);
     }
 
     // 3. Swing labels (últimos HH/HL)
-    // Se añaden en el builder basado en _lastSwingHigh/Low
+    // Se añaden en el builder basado en swings del engine
 
     return overlays;
   }
 
   @override
   Widget build(BuildContext context) {
-    final base = 1.0; // cálculo real vendría del engine
-
     final overlays = _calcularOverlays();
 
     return Scaffold(
@@ -162,6 +151,17 @@ class _ChartPageState extends State<ChartPage>
     );
   }
 
+  /// Capa de superposiciones (zonas, líneas, labels)
+  Widget _buildOverlaysLayer(Set<OverlayType> overlays) {
+    if (overlays.isEmpty) return const SizedBox.shrink();
+    // Renderizado de overlays simplificado
+    return const Positioned(
+      top: 4,
+      right: 4,
+      child: Icon(Icons.layers, size: 16, color: Colors.grey),
+    );
+  }
+
   /// Construir grid de velas
   Widget _buildCandlesGrid(Set<OverlayType> overlays) {
     final recent = _recentCandles.reversed.toList();
@@ -186,11 +186,11 @@ class _ChartPageState extends State<ChartPage>
     final color = isAlcista ? Colors.green : Colors.red;
 
     return Card(
-      color: isClosed ? color.withOpacity(0.1) : Colors.transparent,
+      color: isClosed ? color.withValues(alpha: 0.1) : Colors.transparent,
       margin: const EdgeInsets.symmetric(vertical: 2, horizontal: 4),
       child: ListTile(
         title: Text(
-          '${candle.openTime.toInt()}',
+          '${candle.openTime}',
           style: TextStyle(
             color: color,
             fontSize: 10,
@@ -212,7 +212,6 @@ class _ChartPageState extends State<ChartPage>
     if (range == 0) return const SizedBox.shrink();
 
     final body = candle.body.abs();
-    final wickRatio = range > 0 ? body / range : 0.0;
 
     return Row(
       mainAxisSize: MainAxisSize.min,
@@ -249,7 +248,7 @@ class _ChartPageState extends State<ChartPage>
       margin: const EdgeInsets.all(4),
       padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
-        color: Colors.black87.withOpacity(0.8),
+        color: Colors.black87.withValues(alpha: 0.8),
         borderRadius: BorderRadius.circular(6),
       ),
       child: Wrap(

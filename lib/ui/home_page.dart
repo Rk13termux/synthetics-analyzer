@@ -1,7 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
-import 'package:flutter/services.dart';
-import 'package:wakelock/wakelock.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/deriv_feed.dart';
 import '../../engine/ssp_engine.dart';
@@ -9,23 +7,20 @@ import '../../services/sss_service.dart';
 
 /// Configuración SSP - Permite ingresar app_id manualmente
 class SspConfig {
-  static const String _appIdKey = 'deriv_app_id';
+  static const String appIdKey = 'deriv_app_id';
 
   /// Controlador para el TextField de app_id
-  final TextEditingController _appIdController;
+  final TextEditingController appIdController;
 
   /// Valor actual de app_id
-  int _currentAppId;
+  int currentAppId;
 
-  SspConfig(this._appIdController, this._currentAppId);
-
-  /// Obtener el valor actual de app_id
-  int get currentAppId => _currentAppId;
+  SspConfig(this.appIdController, this.currentAppId);
 
   /// Guardar el app_id en shared_preferences
   Future<void> saveAppId() async {
-    final prefs = await SspSettings._prefs;
-    prefs.setInt(_appIdKey, _currentAppId);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(appIdKey, currentAppId);
   }
 }
 
@@ -37,12 +32,12 @@ class HomePage extends StatefulWidget {
   final SspJournal journal;
 
   const HomePage({
-    Key? key,
+    super.key,
     required this.feedController,
     required this.engine,
     required this.foregroundTask,
     required this.journal,
-  }) : super(key: key);
+  });
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -50,14 +45,12 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage>
     with SingleTickerProviderStateMixin {
-  late FeedConnectionState _connectionState = FeedConnectionState.disconnected;
-  late String _symbol = '---';
-  late int _locksCount = 0;
-  late double _scoreValue = 0.0;
-  late int _smcPoints = 0;
-  late bool _pdOk = false;
-  late bool _htfUp = false;
-  late DateTime _lastSignalTime = DateTime.now();
+  late final FeedConnectionState _connectionState = FeedConnectionState.disconnected;
+  late final int _locksCount = 0;
+  late final double _scoreValue = 0.0;
+  late final int _smcPoints = 0;
+  late final bool _pdOk = false;
+  late final bool _htfUp = false;
 
   @override
   void initState() {
@@ -67,15 +60,6 @@ class _HomePageState extends State<HomePage>
 
     // Listener de señales del engine
     _listenToEngine();
-
-    // Mantener pantalla encendida mientras task está activo
-    Wakelock.enable();
-  }
-
-  @override
-  void dispose() {
-    Wakelock.disable();
-    super.dispose();
   }
 
   void _listenToFeed() {
@@ -120,7 +104,7 @@ class _HomePageState extends State<HomePage>
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: semaphoreColor.withOpacity(0.1),
+        color: semaphoreColor.withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: semaphoreColor, width: 2),
       ),
@@ -162,9 +146,9 @@ class _HomePageState extends State<HomePage>
               ),
               // Icono HTF
               Icon(
-                _htfUp ? Icons.arrow_upward : Icons.arrow_downward,
+                htf ? Icons.arrow_upward : Icons.arrow_downward,
                 size: 16,
-                color: _htfUp ? Colors.green : Colors.red,
+                color: htf ? Colors.green : Colors.red,
               ),
             ],
           ),
@@ -178,9 +162,9 @@ class _HomePageState extends State<HomePage>
               ),
               // Icono PD
               Icon(
-                _pdOk ? Icons.check_circle : Icons.cancel,
+                pd ? Icons.check_circle : Icons.cancel,
                 size: 16,
-                color: _pdOk ? Colors.green : Colors.red,
+                color: pd ? Colors.green : Colors.red,
               ),
             ],
           ),
@@ -197,8 +181,8 @@ class _HomePageState extends State<HomePage>
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: _connectionState == FeedConnectionState.connected
-            ? Colors.green.withOpacity(0.1)
-            : Colors.red.withOpacity(0.1),
+            ? Colors.green.withValues(alpha: 0.1)
+            : Colors.red.withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(8),
         border: Border(
           left: _connectionState == FeedConnectionState.connected
@@ -230,7 +214,7 @@ class _HomePageState extends State<HomePage>
           if (_connectionState != FeedConnectionState.connected)
             TextButton(
               onPressed: () => widget.feedController.connect(),
-              const Text('Reconectar'),
+              child: const Text('Reconectar'),
             ),
         ],
       ),
@@ -290,10 +274,10 @@ class BottomBar extends StatelessWidget {
   final SspJournal journal;
 
   const BottomBar({
-    Key? key,
+    super.key,
     required this.foregroundTask,
     required this.journal,
-  }) : super(key: key);
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -309,7 +293,7 @@ class BottomBar extends StatelessWidget {
               message: 'Exportar journal',
               child: ElevatedButton.icon(
                 onPressed: () async {
-                  final content = await journal.exportJournal();
+                  await journal.exportJournal();
                   // Compartir o guardar archivo
                 },
                 icon: const Icon(Icons.download),

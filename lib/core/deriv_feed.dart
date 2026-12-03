@@ -1,5 +1,4 @@
 import 'dart:math' show max, min;
-import 'dart:convert';
 import 'dart:async';
 
 /// Configuración del WebSocket de Deriv API v3
@@ -111,7 +110,20 @@ class Candle {
     );
   }
 
+  /// Cuerpo de la vela (close - open). Positivo = alcista, negativo = bajista.
   double get body => close - open;
+
+  /// Cuerpo con signo direccional. Equivalente a [body].
+  double get bodyDir => close - open;
+
+  /// Rango total de la vela (high - low).
+  double get range => high - low;
+
+  /// Mecha superior (high - max(open, close)).
+  double get upperWick => high - max(open, close);
+
+  /// Mecha inferior (min(open, close) - low).
+  double get lowerWick => min(open, close) - low;
 
   bool get isAlcista => body > 0;
   bool get isBajista => body < 0;
@@ -120,7 +132,7 @@ class Candle {
 /// Estado del motor SSP Engine
 class SspEngineState {
   /// Última señal generada (modelo SSP_Signal)
-  final dynamic? lastSignal;
+  final dynamic lastSignal;
   /// Estado de conexión
   final FeedConnectionState connectionState;
   /// Símbolos suscritos
@@ -133,7 +145,7 @@ class SspEngineState {
   SspEngineState({
     this.lastSignal,
     this.connectionState = FeedConnectionState.disconnected,
-    required Set<String> subscribedSymbols,
+    required this.subscribedSymbols,
     this.lastSignalBySymbol,
     Map<String, int>? barsSinceLastSignal,
   }) : barsSinceLastSignal = barsSinceLastSignal ?? {};
@@ -141,7 +153,7 @@ class SspEngineState {
   SspEngineState copyWith({
     FeedConnectionState? connectionState,
     Set<String>? subscribedSymbols,
-    dynamic? lastSignal,
+    dynamic lastSignal,
     Map<String, dynamic>? lastSignalBySymbol,
     Map<String, int>? barsSinceLastSignal,
   }) {
@@ -166,10 +178,8 @@ class DerivFeedController {
   );
   Timer? _keepaliveTimer;
   Timer? _reconnectTimer;
-  final List<Candle> _candleBuffer = {}; // buffer de velas recientes (últimas N)
+  final List<Candle> _candleBuffer = <Candle>[]; // buffer de velas recientes (últimas N)
   final Map<String, List<Candle>> _symbolCandles = {};
-  int _barsSinceLastClose = 0;
-  bool _firstCandleReceived = false;
   int _subscribedCount = 0;
 
   DerivFeedController({
@@ -182,35 +192,33 @@ class DerivFeedController {
   /// Stream de velas cerradas (para el motor de análisis)
   Stream<Candle> get closedCandleStream {
     // Retornamos velas del buffer que estén cerradas
-    return Stream.periodic(const Duration(milliseconds: 100)).asyncMap(
-      (_) async* {
-        // Recorrer buffer en reverse para encontrar la primera cerrada
-        for (int i = _candleBuffer.length - 1; i >= 0; i--) {
-          final c = _candleBuffer[i];
-          if (c.isClosed) {
-            yield c;
-            return;
+    return Stream.periodic(const Duration(milliseconds: 100))
+        .map((_) {
+          // Recorrer buffer en reverse para encontrar la primera cerrada
+          for (int i = _candleBuffer.length - 1; i >= 0; i--) {
+            final c = _candleBuffer[i];
+            if (c.isClosed) return c;
           }
-        }
-        // No hay velas cerradas aún - yield nothing
-      },
-    ).where((c) => c != null);
+          // No hay velas cerradas aún
+          return null;
+        })
+        .where((c) => c != null)
+        .cast<Candle>();
   }
 
   /// Stream de velas en formación (vivas, aún no cerradas)
   Stream<Candle> get liveCandleStream {
-    return Stream.periodic(const Duration(milliseconds: 100)).asyncMap(
-      (_) async* {
-        for (int i = _candleBuffer.length - 1; i >= 0; i--) {
-          final c = _candleBuffer[i];
-          if (!c.isClosed) {
-            yield c;
-            return;
+    return Stream.periodic(const Duration(milliseconds: 100))
+        .map((_) {
+          for (int i = _candleBuffer.length - 1; i >= 0; i--) {
+            final c = _candleBuffer[i];
+            if (!c.isClosed) return c;
           }
-        }
-        // No hay velas vivas
-      },
-    ).where((c) => c != null);
+          // No hay velas vivas
+          return null;
+        })
+        .where((c) => c != null)
+        .cast<Candle>();
   }
 
   /// Conectar al WebSocket público de Deriv API v3
@@ -220,7 +228,9 @@ class DerivFeedController {
     // Simulación - en entorno real conectaría al WS de Deriv
     await Future.delayed(const Duration(milliseconds: 100));
     _state = _state.copyWith(connectionState: FeedConnectionState.connected);
-    _subscribedCount = config.symbols.length;
+    _subscribedCount = 0;
+    await _subscribeSymbols();
+    _startKeepalive();
   }
 
   /// Suscribirse a los símbolos configurados
@@ -251,7 +261,7 @@ class DerivFeedController {
 
     // Si no hay símbolos, suscrito al predeterminado
     if (config.symbols.isEmpty) {
-      final defaultSymbol = 'BOOM1000'; // o CRASH1000 por defecto
+      const defaultSymbol = 'BOOM1000'; // o CRASH1000 por defecto
       final subscribeMsg = {
         'ticks_history': defaultSymbol,
         'adjust_start_time': 1,
@@ -277,34 +287,11 @@ class DerivFeedController {
   }
 
   /// Manejo de mensaje entrante desde el WebSocket
-  void _handleMessage(dynamic event) {
-    final message = DerivMessage.fromJson(event as Map<String, dynamic>);
-
-    // Manejar datos de tick (precio en tiempo real)
-    if (message.tick != null) {
-      _updateLiveTick(message.tick!);
-    }
-
-    // Manejar velas OHLC
-    if (message.ohlc != null) {
-      _processOhlcMessage(message.ohlc as Map<String, dynamic>);
-    }
-
-    // Manejar parámetros diversos (subscribe confirm, ping/pong, etc.)
-    if (message.params != null) {
-      _handleParams(message.params!);
-    }
-  }
-
-  /// Actualizar vela en formación con datos de tick
-  void _updateLiveTick(String tickData) {
-    // Parsear datos de tick
-    final parts = tickData.split(',');
-    if (parts.length >= 2) {
-      final price = double.tryParse(parts[0]) ?? 0.0;
-      final timestamp = int.tryParse(parts[1]) ?? 0;
-      // Aquí actualizaríamos la última vela en formación
-      // La lógica completa depende del estado del motor
+  void handleMessage(dynamic event) {
+    if (event is! Map) return;
+    final ohlc = event['ohlc'];
+    if (ohlc is Map<String, dynamic>) {
+      _processOhlcMessage(ohlc);
     }
   }
 
@@ -316,7 +303,7 @@ class DerivFeedController {
     // Añadir al buffer principal
     _candleBuffer.add(candle);
     // Mantener solo las últimas N velas (para memoria finito)
-    final maxBuffer = 1000;
+    const maxBuffer = 1000;
     if (_candleBuffer.length > maxBuffer) {
       _candleBuffer.removeAt(0);
     }
@@ -326,7 +313,7 @@ class DerivFeedController {
       _symbolCandles[symbol] = [];
     }
     _symbolCandles[symbol]!.add(candle);
-    final maxSymbolCandles = 500;
+    const maxSymbolCandles = 500;
     if (_symbolCandles[symbol]!.length > maxSymbolCandles) {
       _symbolCandles[symbol]!.removeAt(0);
     }
@@ -362,7 +349,6 @@ class DerivFeedController {
 
   /// Callback cuando una vela se cierra oficialmente
   void _onCandleClosed(Candle closedCandle, String symbol) {
-    _barsSinceLastClose++;
     // _onCandleClosedStream?.call(closedCandle, symbol);
 
     // Mantener historial de velas cerradas por símbolo
@@ -371,7 +357,7 @@ class DerivFeedController {
     }
     _symbolCandles[symbol]!.add(closedCandle);
     // Mantener solo velas cerradas relevantes (últimas 200)
-    final maxClosed = 200;
+    const maxClosed = 200;
     if (_symbolCandles[symbol]!.length > maxClosed) {
       _symbolCandles[symbol]!.removeAt(0);
     }
@@ -379,38 +365,6 @@ class DerivFeedController {
     // emitir al motor SSP: agregar esta vela al procesamiento
     // final result = sspEngine.onCandleClosed(closedCandle, symbol);
     // addCandleClosed?.call(result);
-  }
-
-  /// Manejar parámetros del mensaje (subscribe, ping, pong, connect, etc.)
-  void _handleParams(Map<String, dynamic> params) {
-    final type = params['type'] as String? ?? '';
-
-    switch (type) {
-      case 'send':
-        // Confirmación de suscripción exitosa
-        final subscribeId = params['id'] as int?;
-        // ignore: avoid_print
-        print('${DateTime.now().toIso8601String()} - DerivFeed: Suscripción confirmada (id=$subscribeId)');
-        break;
-
-      case 'pong':
-        // Respuesta al ping - restablecer contador de reconexión
-        _resetReconnectTimer();
-        break;
-
-      case 'connect':
-        // Conexión establecida al nivel de WS
-        break;
-
-      case 'subscribed':
-        // Ya estamos suscritos a este símbolo
-        break;
-
-      default:
-        // ignore: avoid_print
-        // print('${DateTime.now().toIso8601String()} - DerivFeed: Parámetro desconocido: $type');
-        break;
-    }
   }
 
   /// Mantener la conexión viva enviando ping cada 25 segundos
@@ -421,12 +375,6 @@ class DerivFeedController {
       // ignore: avoid_print
       // print('${DateTime.now().toIso8601String()} - DerivFeed: Ping enviado');
     });
-  }
-
-  /// Reiniciar el temporizador de reconexión exponencial
-  void _resetReconnectTimer() {
-    // La regla es backoff: 1, 2, 4, 8, 16, 30s máximo
-    // Al recibir pong, reiniciamos el contador de intentos fallidos
   }
 
   /// Reconectar con backoff exponencial (1, 2, 4, 8, 16, 30s máx)

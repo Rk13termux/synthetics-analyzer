@@ -20,9 +20,9 @@ jobs:
 
       # --- Setup Flutter ---
       - name: 🛠️ Setup Flutter
-        uses: subosito/flutter-action@v1
+        uses: subosito/flutter-action@v2
         with:
-          flutter-version: "3.22.0"
+          flutter-version: "3.50.1"
           channel: "stable"
 
       # --- Obtener dependencias ---
@@ -37,16 +37,14 @@ jobs:
       - name: 🛠️ Build APK Release
         run: |
           flutter build apk --release \
-            --flavor production \
-            -t lib/main.dart \
-            --split-per-cpu
+            -t lib/main.dart
 
       # --- Subir artifact APK ---
       - name: 📤 Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: ssp-cockpit-apk
-          path: build/apk/release/app-production-release.apk
+          path: build/app/outputs/flutter-apk/app-release.apk
           retention-days: 30
 
       # --- Mensaje de finalización ---
@@ -56,6 +54,6 @@ jobs:
           echo "✅ SSP Cockpit APK compilado exitosamente"
           echo "=========================================="
           echo "📱 Artefacto: ssp-cockpit-apk"
-          echo "📁 Ubicación: build/apk/release/"
+          echo "📁 Ubicación: build/app/outputs/flutter-apk/"
           echo "⏰ Compilado: $(date -u)"
           echo "=========================================="
