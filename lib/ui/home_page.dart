@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/deriv_feed.dart';
 import '../../engine/ssp_engine.dart';
 import '../../services/sss_service.dart';
+import 'settings_page.dart';
 
 /// Configuración SSP - Permite ingresar app_id manualmente
 class SspConfig {
@@ -231,7 +232,14 @@ class _HomePageState extends State<HomePage>
           IconButton(
             icon: const Icon(Icons.settings),
             onPressed: () {
-              // Navegar a settings
+              Navigator.push(
+                context,
+                MaterialPageRoute<void>(
+                  builder: (_) => SettingsPage(
+                    feedController: widget.feedController,
+                  ),
+                ),
+              );
             },
             tooltip: 'Configuración',
           ),

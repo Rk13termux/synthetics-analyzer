@@ -4,7 +4,7 @@ import 'dart:async';
 /// Configuración del WebSocket de Deriv API v3
 class DerivFeedConfig {
   /// ID de aplicación configurable; 1089 por defecto para pruebas
-  final int appId;
+  int appId;
   /// Granularidad de las velas (60=M1, 300=M5, 3600=H1)
   final int granularity;
   /// Símbolos a suscribir (máximo 2)

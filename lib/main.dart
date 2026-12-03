@@ -9,9 +9,13 @@ import 'ui/home_page.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
+  // Cargar app_id de Deriv guardado en configuración
+  final settings = await SspSettings.create();
+
   final feedController = DerivFeedController(
     config: DerivFeedConfig(
-      symbols: const ['BOOM1000', 'CRASH1000'],
+      appId: settings.appId,
+      symbols: settings.monitoredSymbols,
       granularity: 300,
       timeframe: 'M5',
     ),
