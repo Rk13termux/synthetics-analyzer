@@ -14,9 +14,10 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
-  static const int defaultAppId = 1089;
+  static const String defaultAppId = '1089';
 
   late final TextEditingController _appIdController;
+  late final TextEditingController _apiTokenController;
   late final SspSettings _settings;
   bool _loading = true;
   bool _saving = false;
@@ -25,12 +26,14 @@ class _SettingsPageState extends State<SettingsPage> {
   void initState() {
     super.initState();
     _appIdController = TextEditingController();
+    _apiTokenController = TextEditingController();
     _load();
   }
 
   Future<void> _load() async {
     _settings = await SspSettings.create();
-    _appIdController.text = _settings.appId.toString();
+    _appIdController.text = _settings.appId;
+    _apiTokenController.text = _settings.apiToken;
     if (!mounted) return;
     setState(() => _loading = false);
   }
@@ -38,24 +41,31 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   void dispose() {
     _appIdController.dispose();
+    _apiTokenController.dispose();
     super.dispose();
   }
 
   Future<void> _save() async {
-    final raw = _appIdController.text.trim();
-    final appId = int.tryParse(raw) ?? defaultAppId;
+    final rawAppId = _appIdController.text.trim();
+    final appId = rawAppId.isEmpty ? defaultAppId : rawAppId; // numérico o string
+    final apiToken = _apiTokenController.text.trim(); // NO loguear
 
     setState(() => _saving = true);
-    await _settings.saveAllParams(<String, dynamic>{'appId': appId});
+    await _settings.saveAllParams(<String, dynamic>{
+      'appId': appId,
+      'apiToken': apiToken,
+    });
     // Aplicar al feed actual sin reconstruirlo
     widget.feedController.config.appId = appId;
-    // Reconectar con el nuevo app_id
+    widget.feedController.config.apiToken = apiToken;
+    // Reconectar con el nuevo app_id + authorize
     await widget.feedController.reConnect();
     if (!mounted) return;
     setState(() => _saving = false);
 
+    // No mostrar API token
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('App ID de Deriv guardado: $appId')),
+      const SnackBar(content: Text('Configuración Deriv guardada')),
     );
   }
 
@@ -76,15 +86,28 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
                   const SizedBox(height: 8),
                   const Text(
-                    'Ingresa tu app_id de Deriv API v3. Por defecto 1089 (pruebas).',
+                    'app_id de Deriv API v3 (numérico o string). API token aparte.',
                   ),
                   const SizedBox(height: 16),
                   TextField(
                     controller: _appIdController,
-                    keyboardType: TextInputType.number,
+                    keyboardType: TextInputType.text,
                     decoration: const InputDecoration(
                       labelText: 'App ID de Deriv',
                       hintText: '1089',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _apiTokenController,
+                    keyboardType: TextInputType.text,
+                    obscureText: true,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    decoration: const InputDecoration(
+                      labelText: 'API token Deriv (opcional)',
+                      hintText: 'token para authorize',
                       border: OutlineInputBorder(),
                     ),
                   ),

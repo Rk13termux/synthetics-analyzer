@@ -202,6 +202,43 @@ class SspSignal {
   String _formatDouble(double val) => val.toStringAsFixed(4);
 }
 
+/// Snapshot del estado del motor para pintar gráfico/overlays
+class SspEngineSnapshot {
+  final Candle? lastCandle;
+  final List<Map<String, dynamic>> activeZones;
+  final int activeFvgCount;
+  final int activeObCount;
+  final bool mss;
+  final double mTrend;
+  final int pd;
+  final double? lastSwingHigh;
+  final double? lastSwingLow;
+  final bool pinbar;
+  final bool engulfing;
+  final int score;
+  final int smc;
+  final int locks;
+  final SspSignal? lastSignal;
+
+  SspEngineSnapshot({
+    this.lastCandle,
+    this.activeZones = const [],
+    this.activeFvgCount = 0,
+    this.activeObCount = 0,
+    this.mss = false,
+    this.mTrend = 0,
+    this.pd = 0,
+    this.lastSwingHigh,
+    this.lastSwingLow,
+    this.pinbar = false,
+    this.engulfing = false,
+    this.score = 0,
+    this.smc = 0,
+    this.locks = 0,
+    this.lastSignal,
+  });
+}
+
 /// Motor de análisis SSP completo (port fiel de MQL5 v4.2)
 class SspEngine {
   /// Parámetros actuales
@@ -209,7 +246,7 @@ class SspEngine {
   /// Símbolos monitoreados por este motor
   final List<String> monitoredSymbols;
   /// Temporalidad activa
-  final String timeframe;
+  late String timeframe;
   /// Capital actual
   final double _capital;
   /// Última señal generada
@@ -305,6 +342,40 @@ class SspEngine {
 
   /// Últimos locks (0-4)
   int get lastLocks => _lastLocks;
+
+  /// Zonas activas (FVG, OB, breakers, zonas)
+  Map<String, dynamic> get activeZones => Map.unmodifiable(_activeZones);
+
+  /// MSS en última vela
+  bool get mss => _mss;
+
+  /// Tendencia mTrend
+  double get mTrend => _mTrend;
+
+  /// Premium/Discount último (1 discount, -1 premium, 0 neutral)
+  int get lastPd => _lastPd;
+
+  /// Último swing high
+  double? get lastSwingHigh => _lastSwingHigh;
+
+  /// Último swing low
+  double? get lastSwingLow => _lastSwingLow;
+
+  /// Cambiar temporalidad activa
+  void setTimeframe(String tf) => timeframe = tf;
+
+  /// Limpiar historial y zonas
+  void clearHistory() {
+    _candleHistory.clear();
+    _lastCandle = null;
+    _activeZones.clear();
+    _lastSwingHigh = null;
+    _lastSwingLow = null;
+    _mTrend = 0.0;
+    _mss = false;
+    _lastBase = 1.0;
+    _lastPd = 0;
+  }
 
   /// Agregar una vela cerrada para procesar por el motor
   void addCandleClosed(Candle candle, String symbol) {
@@ -894,6 +965,44 @@ class SspEngine {
     final isEngulfing = _checkEngulfing(candle);
 
     return isPinbar || isEngulfing;
+  }
+
+  bool _isPinbar(Candle candle) {
+    final range = candle.range;
+    if (range == 0) return false;
+    final body = candle.body.abs();
+    final bodyRatioVal = body / range;
+    final wick = params.isBoom ? candle.lowerWick : candle.upperWick;
+    return wick / range >= params.wickRatio && bodyRatioVal <= params.bodyRatio;
+  }
+
+  /// Pinbar en última vela
+  bool get pinbar => _lastCandle != null && _isPinbar(_lastCandle!);
+
+  /// Envolvente en última vela
+  bool get engulfing => _lastCandle != null && _checkEngulfing(_lastCandle!);
+
+  /// Snapshot para gráfico
+  SspEngineSnapshot snapshot() {
+    return SspEngineSnapshot(
+      lastCandle: _lastCandle,
+      activeZones: List<Map<String, dynamic>>.from(
+        _activeZones.values.map((z) => z is Map ? Map<String, dynamic>.from(z) : <String, dynamic>{}),
+      ),
+      activeFvgCount: _activeFvgCount,
+      activeObCount: _activeObCount,
+      mss: _mss,
+      mTrend: _mTrend,
+      pd: _lastPd,
+      lastSwingHigh: _lastSwingHigh,
+      lastSwingLow: _lastSwingLow,
+      pinbar: pinbar,
+      engulfing: engulfing,
+      score: _lastScore,
+      smc: _lastSmc,
+      locks: _lastLocks,
+      lastSignal: _lastSignal,
+    );
   }
 
   /// Verificar condición de señal: locks==4 && !raw && barsSinceSpike>=postCool && s1 && (fvgOn||obOn) && barsSinceSignal>=sigCool && no hay señal abierta vigente

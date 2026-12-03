@@ -5,6 +5,7 @@ import '../../core/deriv_feed.dart';
 import '../../engine/ssp_engine.dart';
 import '../../services/sss_service.dart';
 import 'settings_page.dart';
+import 'chart_page.dart';
 
 /// Configuración SSP - Permite ingresar app_id manualmente
 class SspConfig {
@@ -13,15 +14,20 @@ class SspConfig {
   /// Controlador para el TextField de app_id
   final TextEditingController appIdController;
 
-  /// Valor actual de app_id
-  int currentAppId;
+  /// Valor actual de app_id (numérico o string)
+  String currentAppId;
 
   SspConfig(this.appIdController, this.currentAppId);
 
   /// Guardar el app_id en shared_preferences
   Future<void> saveAppId() async {
+    final raw = appIdController.text.trim();
+    final appId = raw.isEmpty ? currentAppId : raw;
+    currentAppId = appId;
+
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt(appIdKey, currentAppId);
+    await prefs.setString(appIdKey, appId);
+    await prefs.reload();
   }
 }
 
@@ -61,6 +67,19 @@ class _HomePageState extends State<HomePage>
 
     // Listener de señales del engine
     _listenToEngine();
+  }
+
+  void _openChart() {
+    Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => ChartPage(
+          feedController: widget.feedController,
+          engine: widget.engine,
+          foregroundTask: widget.foregroundTask,
+        ),
+      ),
+    );
   }
 
   void _listenToFeed() {
@@ -229,6 +248,12 @@ class _HomePageState extends State<HomePage>
       appBar: AppBar(
         title: const Text('SSP Cockpit'),
         actions: [
+          // Botón de gráfico
+          IconButton(
+            icon: const Icon(Icons.candlestick_chart),
+            onPressed: _openChart,
+            tooltip: 'Gráfico',
+          ),
           // Botón de settings
           IconButton(
             icon: const Icon(Icons.settings),

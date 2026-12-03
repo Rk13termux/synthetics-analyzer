@@ -178,6 +178,7 @@ class SspJournal {
 /// Gestor de settings (shared_preferences)
 class SspSettings {
   static const String appIdKey = 'deriv_app_id';
+  static const String apiTokenKey = 'deriv_api_token';
   static const String symbolsKey = 'monitored_symbols';
   static const String timeframeKey = 'timeframe';
   static const String capitalKey = 'capital';
@@ -193,17 +194,19 @@ class SspSettings {
     return SspSettings(prefs);
   }
 
-  /// ID de aplicación Deriv
-  int get appId => _prefs.getInt(appIdKey) ?? 1089;
-  set appId(int value) => _prefs.setInt(appIdKey, value);
+  /// ID de aplicación Deriv (numérico o string). '1089' por defecto.
+  String get appId => _prefs.getString(appIdKey) ?? '1089';
+  set appId(String value) => _prefs.setString(appIdKey, value);
 
-  /// Símbolos monitoreados (máx 2)
+  /// API token Deriv (PAT/token). NO es app_id. No se loguea.
+  String get apiToken => _prefs.getString(apiTokenKey) ?? '';
+  set apiToken(String value) => _prefs.setString(apiTokenKey, value);
+
+  /// Símbolos monitoreados (sin límite 2)
   List<String> get monitoredSymbols =>
       _prefs.getStringList(symbolsKey) ?? ['BOOM1000', 'CRASH1000'];
   set monitoredSymbols(List<String> value) {
-    // Limitar a máximo 2
-    final limited = value.length > 2 ? value.take(2).toList() : value;
-    _prefs.setStringList(symbolsKey, limited);
+    _prefs.setStringList(symbolsKey, value.where((s) => s.isNotEmpty).toList());
   }
 
   /// Temporalidad activa
@@ -229,20 +232,32 @@ class SspSettings {
     };
   }
 
-  /// Guardar parámetros completos
+  /// Guardar parámetros completos (await para confirmar escritura)
   Future<void> saveAllParams(Map<String, dynamic> params) async {
-    if (params['appId'] is int) appId = params['appId'] as int;
+    if (params['appId'] is int) {
+      await _prefs.setString(appIdKey, (params['appId'] as int).toString());
+    } else if (params['appId'] is String) {
+      final trimmed = (params['appId'] as String).trim();
+      await _prefs.setString(appIdKey, trimmed.isEmpty ? '1089' : trimmed);
+    }
+    if (params['apiToken'] is String) {
+      await _prefs.setString(apiTokenKey, (params['apiToken'] as String).trim());
+    }
     if (params['symbols'] is List) {
-      monitoredSymbols = (params['symbols'] as List).cast<String>();
+      await _prefs.setStringList(
+        symbolsKey,
+        (params['symbols'] as List).cast<String>().where((s) => s.isNotEmpty).toList(),
+      );
     }
     if (params['timeframe'] is String) {
-      timeframe = params['timeframe'] as String;
+      await _prefs.setString(timeframeKey, params['timeframe'] as String);
     }
     if (params['capital'] is num) {
-      capital = (params['capital'] as num).toDouble();
+      await _prefs.setDouble(capitalKey, (params['capital'] as num).toDouble());
     }
     if (params['riskPct'] is num) {
-      riskPct = (params['riskPct'] as num).toDouble();
+      await _prefs.setDouble(riskPctKey, (params['riskPct'] as num).toDouble());
     }
+    await _prefs.reload();
   }
 }

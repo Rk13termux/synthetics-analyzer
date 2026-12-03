@@ -12,12 +12,18 @@ void main() async {
   // Cargar app_id de Deriv guardado en configuración
   final settings = await SspSettings.create();
 
+  final tf = kSspTimeframes.firstWhere(
+    (t) => t.timeframe == settings.timeframe,
+    orElse: () => kSspTimeframes.firstWhere((t) => t.timeframe == 'M5'),
+  );
+
   final feedController = DerivFeedController(
     config: DerivFeedConfig(
       appId: settings.appId,
+      apiToken: settings.apiToken,
       symbols: settings.monitoredSymbols,
-      granularity: 300,
-      timeframe: 'M5',
+      granularity: tf.granularity,
+      timeframe: tf.timeframe,
     ),
   );
 
@@ -35,14 +41,14 @@ void main() async {
     journal: journal,
   );
 
-  // Conectar el feed real a Deriv API v3
-  await feedController.connect();
-  await foregroundTask.start();
-
-  // Velas cerradas -> motor SSP
+  // Velas cerradas -> motor SSP (registrar ANTES de connect para no perder histórico inicial)
   feedController.closedCandleStream.listen((candle) {
     engine.addCandleClosed(candle, candle.symbol ?? '');
   });
+
+  // Conectar el feed real a Deriv API v3
+  await feedController.connect();
+  await foregroundTask.start();
 
   runApp(SspCockpitApp(
     feedController: feedController,

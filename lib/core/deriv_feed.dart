@@ -5,20 +5,24 @@ import 'dart:math' show max, min;
 
 /// Configuración del WebSocket de Deriv API v3
 class DerivFeedConfig {
-  /// ID de aplicación configurable; 1089 por defecto para pruebas
-  int appId;
+  /// ID de aplicación configurable; '1089' por defecto para pruebas. Puede ser numérico o string.
+  String appId;
+
+  /// API token (PAT/token Deriv) para `authorize`. NO es `app_id`. No se loguea.
+  String apiToken;
 
   /// Granularidad de las velas (60=M1, 300=M5, 3600=H1)
-  final int granularity;
+  int granularity;
 
-  /// Símbolos a suscribir (máximo 2)
-  final List<String> symbols;
+  /// Símbolos a suscribir
+  List<String> symbols;
 
   /// Temporalidad activa
-  final String timeframe;
+  String timeframe;
 
   DerivFeedConfig({
-    this.appId = 1089,
+    this.appId = '1089',
+    this.apiToken = '',
     this.granularity = 300, // M5 por defecto
     required this.symbols,
     this.timeframe = 'M5',
@@ -150,6 +154,69 @@ class Candle {
   bool get isBajista => body < 0;
 }
 
+/// Temporalidad disponible (granularidad Deriv en segundos)
+class SspTimeframe {
+  final String label;
+  final String timeframe;
+  final int granularity;
+
+  const SspTimeframe(this.label, this.timeframe, this.granularity);
+}
+
+/// Temporalidades soportadas
+const List<SspTimeframe> kSspTimeframes = [
+  SspTimeframe('M1', 'M1', 60),
+  SspTimeframe('M2', 'M2', 120),
+  SspTimeframe('M3', 'M3', 180),
+  SspTimeframe('M5', 'M5', 300),
+  SspTimeframe('M10', 'M10', 600),
+  SspTimeframe('M15', 'M15', 900),
+  SspTimeframe('M30', 'M30', 1800),
+  SspTimeframe('H1', 'H1', 3600),
+  SspTimeframe('H2', 'H2', 7200),
+  SspTimeframe('H4', 'H4', 14400),
+  SspTimeframe('H8', 'H8', 28800),
+  SspTimeframe('D1', 'D1', 86400),
+];
+
+/// Símbolo sintético disponible en Deriv
+class DerivSymbol {
+  final String symbol;
+  final String displayName;
+  final String market;
+  final String submarket;
+  final String exchange;
+  final bool isBoom;
+  final bool isCrash;
+
+  DerivSymbol({
+    required this.symbol,
+    required this.displayName,
+    this.market = '',
+    this.submarket = '',
+    this.exchange = '',
+    this.isBoom = false,
+    this.isCrash = false,
+  });
+
+  factory DerivSymbol.fromJson(Map<String, dynamic> json) {
+    final symbol = (json['symbol'] ?? json['underlying_symbol'] ?? '').toString();
+    final name = (json['display_name'] ?? json['name'] ?? symbol).toString();
+    final upper = symbol.toUpperCase();
+    return DerivSymbol(
+      symbol: symbol,
+      displayName: name,
+      market: (json['market'] ?? '').toString(),
+      submarket: (json['submarket'] ?? '').toString(),
+      exchange: (json['exchange'] ?? '').toString(),
+      isBoom: upper.startsWith('BOOM'),
+      isCrash: upper.startsWith('CRASH'),
+    );
+  }
+
+  bool get isSyntheticBoomCrash => isBoom || isCrash;
+}
+
 /// Estado del motor SSP Engine
 class SspEngineState {
   /// Última señal generada (modelo SSP_Signal)
@@ -220,6 +287,9 @@ class DerivFeedController {
       StreamController<Candle>.broadcast();
   final StreamController<SspEngineState> _stateController =
       StreamController<SspEngineState>.broadcast();
+  final StreamController<List<DerivSymbol>> _availableSymbolsController =
+      StreamController<List<DerivSymbol>>.broadcast();
+  final List<DerivSymbol> _availableSymbols = [];
 
   static const int maxBuffer = 1000;
   static const int maxSymbolCandles = 500;
@@ -242,6 +312,12 @@ class DerivFeedController {
 
   /// Stream de velas en formación (vivas, aún no cerradas)
   Stream<Candle> get liveCandleStream => _liveCandleController.stream;
+
+  /// Símbolos Boom/Crash disponibles (Deriv active_symbols)
+  List<DerivSymbol> get availableSymbols => List.unmodifiable(_availableSymbols);
+
+  /// Stream de símbolos Boom/Crash disponibles
+  Stream<List<DerivSymbol>> get availableSymbolsStream => _availableSymbolsController.stream;
 
   /// Conectar al WebSocket público de Deriv API v3
   Future<void> connect() async {
@@ -270,6 +346,8 @@ class DerivFeedController {
         subscribedSymbols: _subscribedSymbols(),
       ));
       _subscribedCount = 0;
+      _authorize();
+      _requestActiveSymbols();
       await _subscribeSymbols();
       _startKeepalive();
     } catch (e) {
@@ -335,6 +413,9 @@ class DerivFeedController {
         break;
       case 'subscribe':
         // confirmación de suscripción
+        break;
+      case 'active_symbols':
+        _processActiveSymbols(event);
         break;
       case 'error':
         _setState(_state.copyWith(connectionState: FeedConnectionState.error));
@@ -462,12 +543,11 @@ class DerivFeedController {
     _subscribedCount = _symbolCandles.length;
   }
 
-  /// Suscribirse a los símbolos configurados
+  /// Suscribirse a los símbolos configurados (sin límite 2)
   Future<void> _subscribeSymbols() async {
     await _unsubscribeAll();
 
-    final symbols = config.symbols.take(2).toList();
-    final targets = symbols.isEmpty ? const ['BOOM1000'] : symbols;
+    final targets = config.symbols.isEmpty ? const ['BOOM1000'] : config.symbols.toList();
 
     for (final symbol in targets) {
       final subscribeMsg = {
@@ -485,6 +565,32 @@ class DerivFeedController {
     }
 
     _setState(_state.copyWith(subscribedSymbols: _subscribedSymbols()));
+  }
+
+  void _requestActiveSymbols() {
+    _send({'active_symbols': 'full'});
+  }
+
+  void _authorize() {
+    final token = config.apiToken.trim();
+    if (token.isEmpty) return; // datos públicos no requieren token
+    _send({'authorize': token}); // no loguear token
+  }
+
+  void _processActiveSymbols(Map<String, dynamic> event) {
+    final list = event['active_symbols'];
+    if (list is! List) return;
+    _availableSymbols.clear();
+    for (final e in list.whereType<Map>()) {
+      final s = DerivSymbol.fromJson(e.cast<String, dynamic>());
+      if (s.symbol.isEmpty) continue;
+      // mostrar Boom/Crash sintéticos
+      if (s.isSyntheticBoomCrash) _availableSymbols.add(s);
+    }
+    _availableSymbols.sort((a, b) => a.symbol.compareTo(b.symbol));
+    if (!_availableSymbolsController.isClosed) {
+      _availableSymbolsController.add(List.unmodifiable(_availableSymbols));
+    }
   }
 
   /// Desuscribir todos los símbolos
@@ -532,6 +638,20 @@ class DerivFeedController {
       v *= 2;
     }
     return v;
+  }
+
+  /// Cambiar símbolos activos (multi-selección Boom/Crash) y re-suscribir
+  Future<void> setSymbols(List<String> symbols) async {
+    config.symbols = symbols.where((s) => s.isNotEmpty).toSet().toList();
+    await _subscribeSymbols();
+  }
+
+  /// Cambiar temporalidad (granularidad) y re-suscribir
+  Future<void> setTimeframe(String timeframe, int granularity) async {
+    config.timeframe = timeframe;
+    config.granularity = granularity;
+    _candleBuffer.clear();
+    await _subscribeSymbols();
   }
 
   /// Suscribirse a un símbolo específico (después de la conexión inicial)
@@ -625,6 +745,7 @@ class DerivFeedController {
     await _closedCandleController.close();
     await _liveCandleController.close();
     await _stateController.close();
+    await _availableSymbolsController.close();
   }
 }
 
