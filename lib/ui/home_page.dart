@@ -28,13 +28,13 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage>
     with SingleTickerProviderStateMixin {
-  late int _last locksCount = 0;
-  late double _last scoreValue = 0;
-  late int _last smcPoints = 0;
-  late bool _last pdOk = false;
-  late bool _last htfUp = false;
-  late String _last simbol = '---';
-  late FeedConnectionState _last connectionState = FeedConnectionState.disconnected;
+  late FeedConnectionState _connectionState = FeedConnectionState.disconnected;
+  late String _symbol = '---';
+  late int _locksCount = 0;
+  late double _scoreValue = 0.0;
+  late int _smcPoints = 0;
+  late bool _pdOk = false;
+  late bool _htfUp = false;
   late DateTime _lastSignalTime = DateTime.now();
 
   @override
@@ -59,7 +59,7 @@ class _HomePageState extends State<HomePage>
   void _listenToFeed() {
     // Escuchar estado de conexión
     // _feedController.state.listen((state) {
-    //   setState(() => _last connectionState = state.connectionState);
+    //   setState(() => _connectionState = state.connectionState);
     // });
   }
 
@@ -67,11 +67,11 @@ class _HomePageState extends State<HomePage>
     // Escuchar señales y estado del engine
     // _engine.lastSignal.listen((signal) {
     //   setState(() {
-    //     _last simbol = signal.symbol;
-    //     _last locksCount = signal.locks;
-    //     _last scoreValue = signal.score.toDouble();
-    //     _last smcPoints = signal.smc;
-    //     _last pdOk = signal.pd == 1;
+    //     _symbol = signal.symbol;
+    //     _locksCount = signal.locks;
+    //     _scoreValue = signal.score.toDouble();
+    //     _smcPoints = signal.smc;
+    //     _pdOk = signal.pd == 1;
     //     _lastSignalTime = DateTime.now();
     //   });
     // });
@@ -79,11 +79,11 @@ class _HomePageState extends State<HomePage>
 
   /// Construir tarjeta de estado (semáforo)
   Widget _buildStatusSemaphore() {
-    final locks = _last locksCount;
-    final score = _last scoreValue;
-    final smc = _last smcPoints;
-    final pd = _last pdOk;
-    final htf = _last htfUp;
+    final locks = _locksCount;
+    final score = _scoreValue;
+    final smc = _smcPoints;
+    final pd = _pdOk;
+    final htf = _htfUp;
 
     // Determinar color del semáforo basado en locks
     final Color semaphoreColor;
@@ -140,9 +140,9 @@ class _HomePageState extends State<HomePage>
               ),
               // Icono HTF
               Icon(
-                _last htfUp ? Icons.arrow_upward : Icons.arrow_downward,
+                _htfUp ? Icons.arrow_upward : Icons.arrow_downward,
                 size: 16,
-                color: _last htfUp ? Colors.green : Colors.red,
+                color: _htfUp ? Colors.green : Colors.red,
               ),
             ],
           ),
@@ -156,9 +156,9 @@ class _HomePageState extends State<HomePage>
               ),
               // Icono PD
               Icon(
-                _last pdOk ? Icons.check_circle : Icons.cancel,
+                _pdOk ? Icons.check_circle : Icons.cancel,
                 size: 16,
-                color: _last pdOk ? Colors.green : Colors.red,
+                color: _pdOk ? Colors.green : Colors.red,
               ),
             ],
           ),
@@ -174,12 +174,12 @@ class _HomePageState extends State<HomePage>
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: _last connectionState == FeedConnectionState.connected
+        color: _connectionState == FeedConnectionState.connected
             ? Colors.green.withOpacity(0.1)
             : Colors.red.withOpacity(0.1),
         borderRadius: BorderRadius.circular(8),
         border: Border(
-          left: _last connectionState == FeedConnectionState.connected
+          left: _connectionState == FeedConnectionState.connected
               ? const BorderSide(color: Colors.green, width: 3)
               : const BorderSide(color: Colors.red, width: 3),
         ),
@@ -190,7 +190,7 @@ class _HomePageState extends State<HomePage>
           const Icon(
             Icons.shield,
             size: 20,
-            color: Colors amber,
+            color: Colors.amber,
           ),
           const SizedBox(width: 8),
           // Texto estado
@@ -205,7 +205,7 @@ class _HomePageState extends State<HomePage>
           ),
           const Spacer(),
           // Botón reconectar si no está conectado
-          if (_last connectionState != FeedConnectionState.connected)
+          if (_connectionState != FeedConnectionState.connected)
             TextButton(
               onPressed: () => widget.feedController.connect(),
               const Text('Reconectar'),
@@ -241,7 +241,7 @@ class _HomePageState extends State<HomePage>
           // Estado del centinela
           _buildCentinelaStatus(),
           // Botón descartar/ver señal
-          if (_last locksCount >= 4)
+          if (_locksCount >= 4)
             Padding(
               padding: const EdgeInsets.all(8.0),
               child: ElevatedButton.icon(

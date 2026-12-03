@@ -171,7 +171,7 @@ class _ChartPageState extends State<ChartPage>
 
     return ListView.builder(
       padding: const EdgeInsets.all(4),
-      itemCount: recent.length.min(100),
+      itemCount: recent.length > 100 ? 100 : recent.length,
       itemBuilder: (context, index) {
         final candle = recent[index];
         return _buildCandleCard(candle, overlays);
@@ -275,7 +275,7 @@ class _ChartPageState extends State<ChartPage>
   Color _getOverlayColor(OverlayType type) {
     switch (type) {
       case OverlayType.fvg:
-        return Colors.aqua;
+        return Colors.cyan; // Colors.aqua no existe en Material design
       case OverlayType.orderBlock:
         return Colors.yellow;
       case OverlayType.zone:
