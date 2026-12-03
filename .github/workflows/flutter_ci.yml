@@ -1,0 +1,62 @@
+name: SSP Cockpit Flutter CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      # --- Checkout del repositorio ---
+      - name: 📂 Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # --- Setup Flutter ---
+      - name: 🛠️ Setup Flutter
+        uses: subosito/flutter-action@master
+        with:
+          flutter-version: "3.22.0"
+          channel: "stable"
+          cache: true
+
+      # --- Obtener dependencias ---
+      - name: 📦 Get Flutter packages
+        run: flutter pub get
+
+      # --- Análisis estático ---
+      - name: ✅ Dart analyze
+        run: flutter analyze lib/
+
+      # --- Compilar APK Release ---
+      - name: 🛠️ Build APK Release
+        run: |
+          flutter build apk --release \
+            --flavor production \
+            -t lib/main.dart \
+            --split-per-cpu
+
+      # --- Subir artifact APK ---
+      - name: 📤 Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ssp-cockpit-apk
+          path: build/apk/release/app-production-release.apk
+          retention-days: 30
+
+      # --- Mensaje de finalización ---
+      - name: 📋 Build completion message
+        run: |
+          echo "=========================================="
+          echo "✅ SSP Cockpit APK compilado exitosamente"
+          echo "=========================================="
+          echo "📱 Artefacto: ssp-cockpit-apk"
+          echo "📁 Ubicación: build/apk/release/"
+          echo "⏰ Compilado: $(date -u)"
+          echo "=========================================="
