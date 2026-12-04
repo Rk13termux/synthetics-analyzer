@@ -279,6 +279,7 @@ class DerivFeedController {
   final List<Candle> _candleBuffer = <Candle>[];
   final Map<String, int> _openTimeBySymbol = {};
   final Map<String, Candle> _lastCandleBySymbol = {};
+  String _lastProcessedSymbol = 'UNKNOWN';
   int _subscribedCount = 0;
 
   final StreamController<Candle> _closedCandleController =
@@ -329,7 +330,7 @@ class DerivFeedController {
     try {
       final socket = await WebSocket.connect(
         wsUrl ??
-            'wss://ws.derivws.com/websocket/v3?app_id=${config.appId}',
+            'wss://ws.derivws.com/websockets/v3?app_id=${config.appId}',
       );
       _ws = socket;
       _reconnectAttempts = 0;
@@ -408,6 +409,14 @@ class DerivFeedController {
       case 'tick':
         _processTick(event);
         break;
+      case 'history':
+        // Respuesta de historial de ticks (style: ticks); no aplica para velas
+        break;
+      case 'success':
+      case 'auth':
+      case 'info':
+        // Respuestas de control / autenticación: no requieren acción directa
+        break;
       case 'pong':
         // keepalive ok
         break;
@@ -426,10 +435,38 @@ class DerivFeedController {
     }
   }
 
+  /// Resolver el símbolo a partir del mensaje, con fallback al último procesado.
+  String _resolveSymbol(Map<String, dynamic> event, {String? fallback}) {
+    String? sym;
+    final direct = event['symbol'] ?? event['s'] ?? event['underlying_symbol'];
+    sym = direct?.toString();
+    if (sym == null || sym.isEmpty) {
+      final ohlc = event['ohlc'];
+      if (ohlc is Map) {
+        sym = (ohlc['symbol'] ?? ohlc['s'] ?? ohlc['name'])?.toString();
+      }
+    }
+    if (sym == null || sym.isEmpty) {
+      final tick = event['tick'];
+      if (tick is Map) {
+        sym = (tick['symbol'] ?? tick['s'] ?? tick['name'])?.toString();
+      }
+    }
+    if (sym == null || sym.isEmpty) {
+      final echo = event['echo_req'];
+      if (echo is Map) {
+        final t = echo['ticks_history']?.toString();
+        if (t != null && t.isNotEmpty) sym = t;
+      }
+    }
+    final resolved = (sym == null || sym.isEmpty) ? (fallback ?? 'UNKNOWN') : sym;
+    _lastProcessedSymbol = resolved;
+    return resolved;
+  }
+
   /// Procesar mensaje OHLC (vela)
   void _processOhlc(Map<String, dynamic> ohlc) {
-    final symbol =
-        (ohlc['symbol'] ?? ohlc['s'] ?? 'UNKNOWN').toString();
+    final symbol = _resolveSymbol(ohlc, fallback: _lastProcessedSymbol);
     final openTime = _toInt(ohlc['open_time'] ?? ohlc['epoch']);
 
     final candle = Candle.fromJson({
@@ -461,8 +498,7 @@ class DerivFeedController {
 
   /// Procesar histórico inicial `candles`
   void _processCandlesHistory(Map<String, dynamic> event) {
-    final symbol =
-        (event['symbol'] ?? 'UNKNOWN').toString();
+    final symbol = _resolveSymbol(event, fallback: _lastProcessedSymbol);
     final list = event['candles'];
     if (list is! List) return;
 
@@ -490,9 +526,9 @@ class DerivFeedController {
 
   /// Procesar tick para vela viva
   void _processTick(Map<String, dynamic> event) {
+    final symbol = _resolveSymbol(event, fallback: _lastProcessedSymbol);
     final tick = event['tick'];
     if (tick is! Map) return;
-    final symbol = (tick['symbol'] ?? 'UNKNOWN').toString();
     final quote = _toDouble(tick['quote']);
     final epoch = _toInt(tick['epoch']);
 
@@ -526,6 +562,20 @@ class DerivFeedController {
     _candleBuffer.add(candle);
     if (_candleBuffer.length > maxBuffer) _candleBuffer.removeAt(0);
     if (!_liveCandleController.isClosed) _liveCandleController.add(candle);
+
+    // Sincronizar también el historial por símbolo (reemplazo por openTime)
+    final symKey = candle.symbol ?? '';
+    if (symKey.isNotEmpty) {
+      final list = _symbolCandles.putIfAbsent(symKey, () => []);
+      final idx = list.indexWhere((c) => c.openTime == candle.openTime);
+      if (idx >= 0) {
+        list[idx] = candle;
+      } else {
+        list.add(candle);
+      }
+      final maxLen = candle.isClosed ? maxClosedPerSymbol : maxSymbolCandles;
+      if (list.length > maxLen) list.removeAt(0);
+    }
   }
 
   void _appendClosed(String symbol, Candle closed) {
