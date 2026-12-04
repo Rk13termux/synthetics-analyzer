@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'core/deriv_feed.dart';
@@ -43,19 +45,39 @@ void main() async {
 
   // Velas cerradas -> motor SSP (registrar ANTES de connect para no perder histórico inicial)
   feedController.closedCandleStream.listen((candle) {
-    engine.addCandleClosed(candle, candle.symbol ?? '');
+    try {
+      engine.addCandleClosed(candle, candle.symbol ?? '');
+    } catch (e) {
+      debugPrint('Error procesando vela cerrada: $e');
+    }
   });
 
   // Conectar el feed real a Deriv API v3
   await feedController.connect();
   await foregroundTask.start();
 
-  runApp(SspCockpitApp(
+  // Ejecutar la app dentro de una zona protegida para que un error no
+  // capturado no termine el proceso de forma abrupta.
+  _runAppSafely(SspCockpitApp(
     feedController: feedController,
     engine: engine,
     foregroundTask: foregroundTask,
     journal: journal,
   ));
+}
+
+/// Ejecutar la app dentro de una zona protegida para que un error no
+/// capturado no termine el proceso de la app de forma abrupta.
+void _runAppSafely(SspCockpitApp app) {
+  runZonedGuarded<void>(
+    () {
+      runApp(app);
+    },
+    (Object error, StackTrace stackTrace) {
+      debugPrint('Error no capturado en la app: $error');
+      debugPrintStack(stackTrace: stackTrace);
+    },
+  );
 }
 
 /// Aplicación principal

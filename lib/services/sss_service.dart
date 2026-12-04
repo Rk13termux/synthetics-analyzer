@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -33,7 +34,13 @@ class SspForegroundTask {
   /// Configurar listener de señales del motor SSP
   void _setupSignalListener() {
     _signalSub?.cancel();
-    _signalSub = engine.onSignal.listen(onSignalGenerated);
+    _signalSub = engine.onSignal.listen((signal) {
+      try {
+        onSignalGenerated(signal);
+      } catch (e) {
+        debugPrint('Error generando notificacion desde señal: $e');
+      }
+    });
   }
 
   /// Manejar señal generada por el motor
