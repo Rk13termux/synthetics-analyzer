@@ -12,7 +12,7 @@
 
 ### M1: deriv_feed.dart
 WebSocket público de Deriv API v3 con:
-- Conexión a `wss://ws.derivws.com/websockets/v3?app_id={APP_ID}`
+- Conexión al WebSocket público de Deriv (`wss://api.derivws.com/trading/v1/options/ws/public?app_id={APP_ID}`)
 - app_id configurable (1089 por defecto para pruebas)
 - Suscripción por símbolo con candles history (count=1500, style=candles)
 - Máximo 2 símbolos suscritos simultáneamente
