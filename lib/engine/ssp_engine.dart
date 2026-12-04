@@ -1340,6 +1340,8 @@ class SspEngine {
       'smc': signal.smc,
       'locks': signal.locks,
     });
+    // Limitar el journal para evitar crecimiento sin control
+    if (_journal.length > 100) _journal.removeAt(0);
 
     // Emitir señal (para UI/notification)
     if (!_signalController.isClosed) _signalController.add(signal);

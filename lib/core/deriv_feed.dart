@@ -606,7 +606,7 @@ class DerivFeedController {
       final subscribeMsg = {
         'ticks_history': symbol,
         'adjust_start_time': 1,
-        'count': 1500,
+        'count': 150,
         'end': 'latest',
         'style': 'candles',
         'granularity': config.granularity,
@@ -706,7 +706,7 @@ class DerivFeedController {
     _send({
       'ticks_history': symbol,
       'adjust_start_time': 1,
-      'count': 1500,
+      'count': 150,
       'end': 'latest',
       'style': 'candles',
       'granularity': config.granularity,
