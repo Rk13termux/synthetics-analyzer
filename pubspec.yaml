@@ -11,8 +11,7 @@ dependencies:
   # Core - implementaciones self-contained (sin package:web_socket_channel)
   # Local persistence
   shared_preferences: ^2.2.0
-  # Notificaciones Android reales (versión nueva; verificar build en GitHub)
-  flutter_local_notifications: ^23.0.4
+  # Notificaciones Android reales (no incluida para compatibilidad de build)
 
 dev_dependencies:
   flutter_test:
