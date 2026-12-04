@@ -58,7 +58,7 @@ class _ChartPageState extends State<ChartPage> with SingleTickerProviderStateMix
     if (_symbols.isEmpty) _symbols.addAll(const ['BOOM1000', 'CRASH1000']);
     _selectedSymbols.addAll(_symbols);
     _selectedSymbol = _symbols.first;
-    _snapshot = widget.engine.snapshot();
+    _snapshot = widget.engine.snapshot(symbol: _selectedSymbol, timeframe: _selectedTimeframe.timeframe);
 
     _availableSymbols = widget.feedController.availableSymbols;
 
@@ -78,7 +78,7 @@ class _ChartPageState extends State<ChartPage> with SingleTickerProviderStateMix
       if (!mounted) return;
       setState(() {
         _lastSignal = signal;
-        _snapshot = widget.engine.snapshot();
+        _snapshot = widget.engine.snapshot(symbol: _selectedSymbol, timeframe: _selectedTimeframe.timeframe);
       });
     });
   }
@@ -120,7 +120,7 @@ class _ChartPageState extends State<ChartPage> with SingleTickerProviderStateMix
   }
 
   void _refreshSnapshot() {
-    _snapshot = widget.engine.snapshot();
+    _snapshot = widget.engine.snapshot(symbol: _selectedSymbol, timeframe: _selectedTimeframe.timeframe);
   }
 
   List<Candle> get _candlesForSelected {
@@ -406,6 +406,10 @@ class _ChartPageState extends State<ChartPage> with SingleTickerProviderStateMix
           Chip(label: Text('PD ${s.pd == 1 ? "discount" : s.pd == -1 ? "premium" : "neutral"}')),
           Chip(label: Text('Pinbar ${s.pinbar ? "sí" : "no"}')),
           Chip(label: Text('Engulfing ${s.engulfing ? "sí" : "no"}')),
+          Chip(label: Text('EMA ${s.ema50.toStringAsFixed(2)}')),
+          Chip(label: Text('RSI ${s.rsi14.toStringAsFixed(1)}')),
+          Chip(label: Text('EQH ${s.lastEqh?.toStringAsFixed(4) ?? "-"}')),
+          Chip(label: Text('EQL ${s.lastEql?.toStringAsFixed(4) ?? "-"}')),
         ],
       ),
     );

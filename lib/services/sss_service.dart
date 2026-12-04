@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/deriv_feed.dart';
@@ -15,8 +16,10 @@ class SspForegroundTask {
   final DerivFeedController feedController;
   final SspEngine engine;
   final SspJournal? journal;
+  final FlutterLocalNotificationsPlugin _notifications = FlutterLocalNotificationsPlugin();
   bool _isRunning = false;
   StreamSubscription<SspSignal>? _signalSub;
+  int _notifSeq = 1;
 
   SspForegroundTask({
     required this.feedController,
@@ -27,7 +30,23 @@ class SspForegroundTask {
   /// Iniciar el foreground task
   Future<void> start() async {
     _isRunning = true;
+    await _initNotifications();
     _setupSignalListener();
+  }
+
+  Future<void> _initNotifications() async {
+    const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
+    await _notifications.initialize(settings: const InitializationSettings(android: androidInit));
+    final androidImpl = _notifications.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+    await androidImpl?.requestNotificationsPermission();
+    await androidImpl?.createNotificationChannel(const AndroidNotificationChannel(
+      notificationChannelId,
+      notificationChannelName,
+      description: 'Centinela SSP activo',
+      importance: Importance.high,
+      playSound: true,
+      enableVibration: true,
+    ));
   }
 
   /// Configurar listener de señales del motor SSP
@@ -61,10 +80,28 @@ class SspForegroundTask {
     showNotification(payload);
   }
 
-  /// Sonido/vibración de alerta sin paquete externo
+  /// Notificación Android real + sonido/vibración fallback
   Future<void> showNotification(String payload) async {
     await SystemSound.play(SystemSoundType.alert);
     await HapticFeedback.vibrate();
+
+    const androidDetails = AndroidNotificationDetails(
+      notificationChannelId,
+      notificationChannelName,
+      importance: Importance.high,
+      priority: Priority.high,
+      playSound: true,
+      enableVibration: true,
+      ongoing: false,
+      showWhen: true,
+    );
+    await _notifications.show(
+      id: _notifSeq++,
+      title: 'SSP Cockpit - Señal',
+      body: payload,
+      notificationDetails: const NotificationDetails(android: androidDetails),
+      payload: payload,
+    );
   }
 
   /// Formatear double de forma consistente
@@ -75,6 +112,7 @@ class SspForegroundTask {
     _isRunning = false;
     await _signalSub?.cancel();
     _signalSub = null;
+    await _notifications.cancelAll();
   }
 
   /// Verificar si el task está corriendo

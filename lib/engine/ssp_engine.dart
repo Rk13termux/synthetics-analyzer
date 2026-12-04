@@ -219,6 +219,12 @@ class SspEngineSnapshot {
   final int smc;
   final int locks;
   final SspSignal? lastSignal;
+  final String symbol;
+  final String timeframe;
+  final double ema50;
+  final double rsi14;
+  final double? lastEqh;
+  final double? lastEql;
 
   SspEngineSnapshot({
     this.lastCandle,
@@ -236,6 +242,12 @@ class SspEngineSnapshot {
     this.smc = 0,
     this.locks = 0,
     this.lastSignal,
+    this.symbol = '',
+    this.timeframe = '',
+    this.ema50 = 0,
+    this.rsi14 = 50,
+    this.lastEqh,
+    this.lastEql,
   });
 }
 
@@ -294,6 +306,30 @@ class SspEngine {
   int _lastLocks = 0;
   /// Último premium/discount (1=discount, -1=premium, 0=neutral)
   int _lastPd = 0;
+  /// EQH/EQL
+  double? _lastEqh;
+  double? _lastEql;
+  /// Clave actual symbol|timeframe
+  String _currentSymbol = '';
+  String _currentKey = '';
+  /// Historial por symbol|timeframe
+  final Map<String, List<Candle>> _candleHistoryByKey = {};
+  /// Estado por symbol|timeframe
+  final Map<String, double> _mTrendByKey = {};
+  final Map<String, bool> _mssByKey = {};
+  final Map<String, double?> _lastSwingHighByKey = {};
+  final Map<String, double?> _lastSwingLowByKey = {};
+  final Map<String, double> _lastBaseByKey = {};
+  final Map<String, double> _emaByKey = {};
+  final Map<String, double> _rsiByKey = {};
+  final Map<String, double> _rsiAvgGainByKey = {};
+  final Map<String, double> _rsiAvgLossByKey = {};
+  final Map<String, int> _lastPdByKey = {};
+  final Map<String, int> _lastScoreByKey = {};
+  final Map<String, int> _lastSmcByKey = {};
+  final Map<String, int> _lastLocksByKey = {};
+  final Map<String, Candle> _lastCandleByKey = {};
+  final Map<String, SspSignal> _lastSignalByKey = {};
   /// Stream de señales generadas
   final StreamController<SspSignal> _signalController =
       StreamController<SspSignal>.broadcast();
@@ -408,14 +444,23 @@ class SspEngine {
 
   /// Procesar una vela cerrada a través de todas las lógicas del motor
   void _processCandle(Candle candle, String symbol) {
-    // Guardar vela cerrada en historial
+    _currentSymbol = symbol;
+    _currentKey = _keyFor(symbol, timeframe);
+
+    // Guardar vela cerrada en historial por symbol|timeframe
+    final key = _currentKey;
     _candleHistory.add(candle);
     if (_candleHistory.length > maxCandleHistory) _candleHistory.removeAt(0);
+    final hist = _candleHistoryByKey.putIfAbsent(key, () => []);
+    hist.add(candle);
+    if (hist.length > maxCandleHistory) hist.removeAt(0);
     _lastCandle = candle;
+    _lastCandleByKey[key] = candle;
 
     // 1) Calcular range base (mediana de (high-low) de últimas rangeLen velas)
     final base = _calculateMedianRange(params.rangeLen);
     _lastBase = base;
+    _lastBaseByKey[key] = base;
 
     // 2) Calcular body de la vela (dir*(close-open))
     final bodyDir = candle.bodyDir; // positivo = alcista, negativo = bajista
@@ -487,29 +532,59 @@ class SspEngine {
   }
 
   /// Obtener últimas N velas del buffer interno (incluyendo actual)
-  List<Candle> _getRecentCandles(int len) {
-    if (len <= 0 || _candleHistory.isEmpty) return [];
-    if (_candleHistory.length <= len) return List.unmodifiable(_candleHistory);
-    return List.unmodifiable(_candleHistory.sublist(_candleHistory.length - len));
+  List<Candle> _getRecentCandles(int len) => _historyFor(_currentKey, len);
+
+  List<Candle> _historyFor(String key, int len) {
+    final h = _candleHistoryByKey[key] ?? (key.isEmpty ? _candleHistory : const []);
+    if (len <= 0 || h.isEmpty) return [];
+    if (h.length <= len) return List.unmodifiable(h);
+    return List.unmodifiable(h.sublist(h.length - len));
   }
+
+  String _keyFor(String symbol, String tf) => '${symbol.isEmpty ? "?" : symbol}|${tf.isEmpty ? timeframe : tf}';
 
   /// Actualizar EMA50 y RSI14 con nueva vela (suavizado Wilder)
   void _updateEmaRsi(Candle candle, double base) {
-    // EMA50: Wilder smoothing
-    // Iteraciones posteriores: EMA = (prevEMA * (n-1) + current) / n
-    // Usamos base como divisor normalizador
+    final key = _currentKey;
+    final emaLen = params.emaLen <= 0 ? 1 : params.emaLen;
+    final rsiLen = params.rsiLen <= 0 ? 1 : params.rsiLen;
 
-    // Simplified: actualizamos el estado interno
-    _ema50 = _ema50 * 0.98 + (candle.close * 0.02); // placeholder con factor suave
+    // EMA real con longitud emaLen
+    final prevEma = _emaByKey[key];
+    if (prevEma == null) {
+      _ema50 = candle.close;
+    } else {
+      final k = 2.0 / (emaLen + 1);
+      _ema50 = prevEma + k * (candle.close - prevEma);
+    }
+    _emaByKey[key] = _ema50;
 
-    // RSI14 con suavizado Wilder
-    // RSI = 100 - (100 / (1 + RS)) donde RS = avgGain / avgLoss
-    // Implementación simplificada
-    final bodyDir = candle.bodyDir;
-    final body = bodyDir.abs();
-    _rsi14 = _rsi14 * 0.92 + (bodyDir > 0 ? body / base * 10 : 0) * 0.08;
-    // Asegurar bounds
+    // RSI Wilder con rsiLen
+    final hist = _historyFor(key, 2);
+    final prevClose = hist.length >= 2 ? hist[hist.length - 2].close : candle.close;
+    final change = candle.close - prevClose;
+    final gain = change > 0 ? change : 0.0;
+    final loss = change < 0 ? -change : 0.0;
+    final alpha = 1.0 / rsiLen;
+    final prevGain = _rsiAvgGainByKey[key] ?? gain;
+    final prevLoss = _rsiAvgLossByKey[key] ?? loss;
+    final avgGain = prevGain + alpha * (gain - prevGain);
+    final avgLoss = prevLoss + alpha * (loss - prevLoss);
+    _rsiAvgGainByKey[key] = avgGain;
+    _rsiAvgLossByKey[key] = avgLoss;
+
+    if (avgLoss == 0 && avgGain == 0) {
+      _rsi14 = 50.0;
+    } else if (avgLoss == 0) {
+      _rsi14 = 100.0;
+    } else if (avgGain == 0) {
+      _rsi14 = 0.0;
+    } else {
+      final rs = avgGain / avgLoss;
+      _rsi14 = 100.0 - (100.0 / (1.0 + rs));
+    }
     _rsi14 = _rsi14.clamp(0, 100);
+    _rsiByKey[key] = _rsi14;
   }
 
   /// Detectar Spike: body >= spikeMult*base; carry barsSinceRaw
@@ -612,13 +687,29 @@ class SspEngine {
   }
 
   void _addFvg(double top, double bot, String symbol) {
-    // Método interno para añadir FVG activa a _activeZones
-    _activeZones['fvg_${_activeZones.length}'] = {
-      'type': 'fvg',
+    _addZone('fvg', top, bot, symbol: symbol.isEmpty ? _currentSymbol : symbol);
+  }
+
+  void _addZone(String type, double top, double bot, {String? symbol, Map<String, dynamic>? extra}) {
+    final key = _currentKey.isEmpty ? _keyFor(symbol ?? _currentSymbol, timeframe) : _currentKey;
+    final id = '${type}_${key}_${_activeZones.length}';
+    const structuralKeys = {
+      'type', 'top', 'bot', 'active', 'symbol', 'timeframe', 'key', 'createdAt',
+    };
+    final filteredExtra = <String, dynamic>{...?extra}
+      ..removeWhere((k, _) => structuralKeys.contains(k));
+    _activeZones[id] = <String, dynamic>{
+      ...filteredExtra,
+      'type': type,
       'top': top,
       'bot': bot,
       'active': true,
+      'symbol': symbol ?? _currentSymbol,
+      'timeframe': timeframe,
+      'key': key,
+      'createdAt': DateTime.now().millisecondsSinceEpoch,
     };
+    _enforceMaxZones(key);
   }
 
   void _checkFvgDeath(Candle candle, double base) {
@@ -634,6 +725,7 @@ class SspEngine {
       if (!entry.key.startsWith('fvg')) continue;
       final z = entry.value;
       if (z is! Map) continue;
+      if (!_zoneMatches(z, _currentKey)) continue;
       if (z['active'] != true) continue;
       final top = (z['top'] as num?)?.toDouble() ?? 0;
       final bot = (z['bot'] as num?)?.toDouble() ?? 0;
@@ -701,13 +793,7 @@ class SspEngine {
 
   void _addOb(Candle ob) {
     // Añadir Order Block activa a _activeZones
-    _activeZones['ob_${_activeZones.length}'] = {
-      'type': 'orderBlock',
-      'top': ob.high,
-      'bot': ob.low,
-      'open': ob.open,
-      'active': true,
-    };
+    _addZone('orderBlock', ob.high, ob.low, symbol: _currentSymbol, extra: {'open': ob.open});
   }
 
   /// Detectar Swings (fractales con swingLen a cada lado)
@@ -715,7 +801,7 @@ class SspEngine {
     // Fractal: HH/HL/LH/LL con swingLen velas a cada lado
     // EQH/EQL si |swing - último swing mismo tipo| <= eqTol*base
     final len = params.swingLen;
-    final h = _candleHistory;
+    final h = _historyFor(_currentKey, 1 << 30);
     if (len <= 0 || h.length < 2 * len + 1) return;
 
     final pivotIdx = h.length - 1 - len;
@@ -732,8 +818,26 @@ class SspEngine {
       }
     }
 
-    if (isSwingHigh) _lastSwingHigh = pivot.high;
-    if (isSwingLow) _lastSwingLow = pivot.low;
+    final key = _currentKey;
+    if (isSwingHigh) {
+      // EQH si |swing - último swing mismo tipo| <= eqTol*base
+      final prev = _lastSwingHigh;
+      if (prev != null && (pivot.high - prev).abs() <= params.eqTol * base) {
+        _lastEqh = (pivot.high + prev) / 2.0;
+        _addZone('eqh', _lastEqh!, _lastEqh!, symbol: _currentSymbol);
+      }
+      _lastSwingHigh = pivot.high;
+      _lastSwingHighByKey[key] = pivot.high;
+    }
+    if (isSwingLow) {
+      final prev = _lastSwingLow;
+      if (prev != null && (pivot.low - prev).abs() <= params.eqTol * base) {
+        _lastEql = (pivot.low + prev) / 2.0;
+        _addZone('eql', _lastEql!, _lastEql!, symbol: _currentSymbol);
+      }
+      _lastSwingLow = pivot.low;
+      _lastSwingLowByKey[key] = pivot.low;
+    }
   }
 
   /// Detectar BOS/CHoCH/MSS
@@ -750,40 +854,121 @@ class SspEngine {
     final bosBajista = candle.close < _lastSwingLow!;
 
     // Actualizar tendencia (mTrend)
+    final key = _currentKey;
+    final prevTrend = _mTrendByKey[key] ?? _mTrend;
     if (bosAlcista) {
       _mTrend = 1.0;
     } else if (bosBajista) {
       _mTrend = -1.0;
     }
+    _mTrendByKey[key] = _mTrend;
 
     // CHoCH: quiebre contra tendencia
-    // Si mTrend > 0 (alcista) y BOS bajista → CHoCH
-    // Si mTrend < 0 (bajista) y BOS alcista → CHoCH
-    final isChoch = (_mTrend > 0 && bosBajista) ||
-        (_mTrend < 0 && bosAlcista);
+    final isChoch = (prevTrend > 0 && bosBajista) ||
+        (prevTrend < 0 && bosAlcista);
 
     // MSS: |body| >= mssDisp*base
     _mss = (candle.body.abs() >= params.mssDisp * base) && isChoch;
+    _mssByKey[key] = _mss;
   }
 
   /// Actualizar POI (Point of Interest) después de quiebre
   void _updatePoi(Candle candle, double base) {
     // POI: tras quiebre alcista, zona demanda = vela con low más bajo de últimas zoneSearch velas
     //       tras quiebre bajista, zona oferta = vela con high más alto
-    // top=high[idx], bot=low[idx]
-    // (lógica simplificada; la detección de zonas se completa en _detectBreakers)
+    final recent = _getRecentCandles(params.zoneSearch);
+    if (recent.isEmpty) return;
+
+    if (_lastSwingHigh != null && candle.close > _lastSwingHigh!) {
+      // Quiebre alcista -> demanda
+      var idx = 0;
+      var lowest = recent[0].low;
+      for (var i = 1; i < recent.length; i++) {
+        if (recent[i].low < lowest) { lowest = recent[i].low; idx = i; }
+      }
+      final pivot = recent[idx];
+      _addZone('demand', pivot.high, pivot.low, symbol: _currentSymbol);
+    } else if (_lastSwingLow != null && candle.close < _lastSwingLow!) {
+      // Quiebre bajista -> oferta
+      var idx = 0;
+      var highest = recent[0].high;
+      for (var i = 1; i < recent.length; i++) {
+        if (recent[i].high > highest) { highest = recent[i].high; idx = i; }
+      }
+      final pivot = recent[idx];
+      _addZone('supply', pivot.high, pivot.low, symbol: _currentSymbol);
+    }
   }
 
   /// Detectar Breakers
   void _detectBreakers(Candle candle, double base) {
-    // Breakers: zona demanda rota (close<bot) → breakerBear (actúa como oferta)
-    //           zona oferta rota (close>top) → breakerBull (actúa como demanda)
+    // Breakers: zona demanda rota (close<bot) -> breakerBear (actúa como oferta)
+    //           zona oferta rota (close>top) -> breakerBull (actúa como demanda)
     // Si ya existe un breaker del mismo tipo solapado >50%, eliminar zona
-    // Máx maxZones zonas activas
+    final key = _currentKey;
+    final toRemove = <String>[];
+    final toAdd = <Map<String, dynamic>>[];
 
-    // Lógica simplificada: verificar zonas activas y roturas
-    // En implementación completa, iteraríamos sobre _activeZones
+    for (final entry in _activeZones.entries) {
+      if (!_zoneMatches(entry.value, key)) continue;
+      final z = entry.value;
+      if (z is! Map) continue;
+      if (z['active'] == false) continue;
+      final type = z['type']?.toString() ?? '';
+      final top = _znum(z['top']);
+      final bot = _znum(z['bot']);
+
+      bool broken = false;
+      String breakerType = '';
+      if (type == 'demand' || type == 'orderBlock' || type == 'fvg') {
+        if (candle.close < bot) { broken = true; breakerType = 'breakerBear'; }
+      } else if (type == 'supply') {
+        if (candle.close > top) { broken = true; breakerType = 'breakerBull'; }
+      } else if (type == 'orderBlock' || type.startsWith('ob')) {
+        // cubierto arriba
+      }
+
+      if (broken) {
+        toRemove.add(entry.key);
+        toAdd.add(<String, dynamic>{
+          'type': breakerType,
+          'top': top,
+          'bot': bot,
+          'active': true,
+          'symbol': z['symbol'] ?? _currentSymbol,
+          'timeframe': z['timeframe'] ?? timeframe,
+          'key': key,
+          'createdAt': DateTime.now().millisecondsSinceEpoch,
+          'source': type,
+        });
+      }
+    }
+
+    for (final k in toRemove) { _activeZones.remove(k); }
+    for (final z in toAdd) { _addZone(z['type'] as String, _znum(z['top']), _znum(z['bot']), symbol: (z['symbol'] ?? _currentSymbol).toString(), extra: z); }
+
+    // Máx maxZones por key
+    _enforceMaxZones(key);
   }
+
+  bool _zoneMatches(dynamic z, String key) {
+    if (z is! Map) return false;
+    final zk = z['key']?.toString();
+    if (zk == null) return true;
+    return zk == key;
+  }
+
+  void _enforceMaxZones(String key) {
+    final owned = _activeZones.entries
+        .where((e) => _zoneMatches(e.value, key))
+        .toList()
+      ..sort((a, b) => ((a.value['createdAt'] as num?) ?? 0).compareTo((b.value['createdAt'] as num?) ?? 0));
+    while (owned.length > params.maxZones) {
+      _activeZones.remove(owned.removeAt(0).key);
+    }
+  }
+
+  double _znum(dynamic v) => v is num ? v.toDouble() : (v is String ? double.tryParse(v) ?? 0 : 0);
 
   /// Detectar Sweep (mecha supera swing pero cierre vuelve dentro)
   void _detectSweep(Candle candle, double base) {
@@ -807,6 +992,7 @@ class SspEngine {
     final pd = candle.close < eq ? 1 : -1; // 1=discount, -1=premium
     final pdOk = pd == params.dir;
     _lastPd = pd;
+    _lastPdByKey[_currentKey] = pd;
 
     return pdOk ? 1 : 0; // retornamos 1 si ok, 0 si no
   }
@@ -821,7 +1007,7 @@ class SspEngine {
 
   bool _checkEngulfing(Candle candle) {
     // Verificar si la vela actual engloba a la anterior (cuerpo opuesto envuelto)
-    final h = _candleHistory;
+    final h = _historyFor(_currentKey, 1 << 30);
     if (h.length < 2) return false;
     final prev = h[h.length - 2];
 
@@ -868,9 +1054,12 @@ class SspEngine {
     return s1 + s2 + s3 + s4 + s5 + s6;
   }
 
-  int get _activeFvgCount => _activeZones.keys.where((k) => k.startsWith('fvg')).length;
+  int get _activeFvgCount => _activeZones.entries.where((e) => e.key.startsWith('fvg') && e.key.contains(_currentKey)).length;
 
-  int get _activeObCount => _activeZones.keys.where((k) => k.startsWith('ob')).length;
+  int get _activeObCount => _activeZones.entries.where((e) {
+    final z = e.value;
+    return z is Map && z['type'] == 'orderBlock' && e.key.contains(_currentKey);
+  }).length;
 
   /// Calcular SMC points para la dirección
   int _calculateSmcPoints(Candle candle, double base) {
@@ -905,6 +1094,7 @@ class SspEngine {
     for (final z in _activeZones.values) {
       if (z is! Map) continue;
       if (z['active'] != true) continue;
+      if (!_zoneMatches(z, _currentKey)) continue;
       final top = (z['top'] as num?)?.toDouble() ?? double.infinity;
       final bot = (z['bot'] as num?)?.toDouble() ?? double.negativeInfinity;
       if (candle.close <= top && candle.close >= bot) return true;
@@ -944,6 +1134,9 @@ class SspEngine {
     _lastScore = score;
     _lastSmc = smcPoints;
     _lastLocks = locks;
+    _lastScoreByKey[_currentKey] = score;
+    _lastSmcByKey[_currentKey] = smcPoints;
+    _lastLocksByKey[_currentKey] = locks;
 
     // Verificar si se cumple la condición de señal (locks == 4)
     _checkSignalCondition(locks, score, smcPoints);
@@ -983,26 +1176,55 @@ class SspEngine {
   bool get engulfing => _lastCandle != null && _checkEngulfing(_lastCandle!);
 
   /// Snapshot para gráfico
-  SspEngineSnapshot snapshot() {
+  SspEngineSnapshot snapshot({String? symbol, String? timeframe}) {
+    final tf = timeframe ?? this.timeframe;
+    final key = (symbol != null) ? _keyFor(symbol, tf) : _currentKey;
+    final lastCandle = _lastCandleByKey[key] ?? (key == _currentKey ? _lastCandle : null);
+    final activeZones = _activeZones.values
+        .whereType<Map>()
+        .where((z) => _zoneMatches(z, key))
+        .map((z) => Map<String, dynamic>.from(z))
+        .toList();
+    final activeFvg = _activeZones.entries.where((e) => e.key.startsWith('fvg') && e.key.contains(key)).length;
+    final activeOb = _activeZones.entries.where((e) => e.key.startsWith('ob') && e.key.contains(key)).length;
+    final lastSignal = _lastSignalByKey[key] ?? (key == _currentKey ? _lastSignal : null);
+
     return SspEngineSnapshot(
-      lastCandle: _lastCandle,
-      activeZones: List<Map<String, dynamic>>.from(
-        _activeZones.values.map((z) => z is Map ? Map<String, dynamic>.from(z) : <String, dynamic>{}),
-      ),
-      activeFvgCount: _activeFvgCount,
-      activeObCount: _activeObCount,
-      mss: _mss,
-      mTrend: _mTrend,
-      pd: _lastPd,
-      lastSwingHigh: _lastSwingHigh,
-      lastSwingLow: _lastSwingLow,
-      pinbar: pinbar,
-      engulfing: engulfing,
-      score: _lastScore,
-      smc: _lastSmc,
-      locks: _lastLocks,
-      lastSignal: _lastSignal,
+      lastCandle: lastCandle,
+      activeZones: activeZones,
+      activeFvgCount: activeFvg,
+      activeObCount: activeOb,
+      mss: _mssByKey[key] ?? _mss,
+      mTrend: _mTrendByKey[key] ?? _mTrend,
+      pd: _lastPdByKey[key] ?? _lastPd,
+      lastSwingHigh: _lastSwingHighByKey[key] ?? _lastSwingHigh,
+      lastSwingLow: _lastSwingLowByKey[key] ?? _lastSwingLow,
+      pinbar: lastCandle != null && _isPinbar(lastCandle),
+      engulfing: lastCandle != null && _checkEngulfingFor(lastCandle, key),
+      score: _lastScoreByKey[key] ?? _lastScore,
+      smc: _lastSmcByKey[key] ?? _lastSmc,
+      locks: _lastLocksByKey[key] ?? _lastLocks,
+      lastSignal: lastSignal,
+      symbol: symbol ?? _currentSymbol,
+      timeframe: tf,
+      ema50: _emaByKey[key] ?? _ema50,
+      rsi14: _rsiByKey[key] ?? _rsi14,
+      lastEqh: _lastEqh,
+      lastEql: _lastEql,
     );
+  }
+
+  bool _checkEngulfingFor(Candle candle, String key) {
+    final h = _historyFor(key, 1 << 30);
+    if (h.length < 2) return false;
+    final prev = h[h.length - 2];
+    final curBull = candle.close > candle.open;
+    final curBear = candle.close < candle.open;
+    final prevBull = prev.close > prev.open;
+    final prevBear = prev.close < prev.open;
+    if (curBull && prevBear) return candle.open <= prev.close && candle.close >= prev.open;
+    if (curBear && prevBull) return candle.open >= prev.close && candle.close <= prev.open;
+    return false;
   }
 
   /// Verificar condición de señal: locks==4 && !raw && barsSinceSpike>=postCool && s1 && (fvgOn||obOn) && barsSinceSignal>=sigCool && no hay señal abierta vigente
@@ -1097,6 +1319,7 @@ class SspEngine {
     _hasActiveSignal = true;
     _signalBarsElapsed = 0;
     _lastSignal = signal;
+    _lastSignalByKey[_currentKey] = signal;
     _lastSignalTs = timestamp;
     _barsSinceLastSignalCounter = 0;
     _barsSinceLastSignal.clear();
