@@ -3,12 +3,14 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' show max, min;
 
-/// Configuración del WebSocket de Deriv API v3
+/// Configuración del WebSocket de Deriv API v3 (endpoint público de datos de mercado)
 class DerivFeedConfig {
-  /// ID de aplicación configurable; '1089' por defecto para pruebas. Puede ser numérico o string.
+  /// ID de aplicación configurable; '1089' por defecto para pruebas. Se envía
+  /// como query param en el endpoint publico de Deriv.
   String appId;
 
-  /// API token (PAT/token Deriv) para `authorize`. NO es `app_id`. No se loguea.
+  /// API token (PAT/token Deriv). El endpoint publico de datos de mercado no
+  /// requiere autorizacion; no se envia al WebSocket.
   String apiToken;
 
   /// Granularidad de las velas (60=M1, 300=M5, 3600=H1)
@@ -200,14 +202,16 @@ class DerivSymbol {
   });
 
   factory DerivSymbol.fromJson(Map<String, dynamic> json) {
-    final symbol = (json['symbol'] ?? json['underlying_symbol'] ?? '').toString();
-    final name = (json['display_name'] ?? json['name'] ?? symbol).toString();
+    final symbol = (json['underlying_symbol'] ?? json['symbol'] ?? '').toString();
+    final name =
+        (json['underlying_symbol_name'] ?? json['display_name'] ?? json['name'] ?? symbol)
+            .toString();
     final upper = symbol.toUpperCase();
     return DerivSymbol(
       symbol: symbol,
       displayName: name,
       market: (json['market'] ?? '').toString(),
-      submarket: (json['submarket'] ?? '').toString(),
+      submarket: (json['submarket'] ?? json['subgroup'] ?? '').toString(),
       exchange: (json['exchange'] ?? '').toString(),
       isBoom: upper.startsWith('BOOM'),
       isCrash: upper.startsWith('CRASH'),
@@ -330,7 +334,7 @@ class DerivFeedController {
     try {
       final socket = await WebSocket.connect(
         wsUrl ??
-            'wss://ws.derivws.com/websockets/v3?app_id=${config.appId}',
+            'wss://api.derivws.com/trading/v1/options/ws/public?app_id=${config.appId}',
       );
       _ws = socket;
       _reconnectAttempts = 0;
@@ -347,7 +351,6 @@ class DerivFeedController {
         subscribedSymbols: _subscribedSymbols(),
       ));
       _subscribedCount = 0;
-      _authorize();
       _requestActiveSymbols();
       await _subscribeSymbols();
       _startKeepalive();
@@ -619,12 +622,6 @@ class DerivFeedController {
 
   void _requestActiveSymbols() {
     _send({'active_symbols': 'full'});
-  }
-
-  void _authorize() {
-    final token = config.apiToken.trim();
-    if (token.isEmpty) return; // datos públicos no requieren token
-    _send({'authorize': token}); // no loguear token
   }
 
   void _processActiveSymbols(Map<String, dynamic> event) {

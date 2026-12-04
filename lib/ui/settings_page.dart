@@ -58,7 +58,7 @@ class _SettingsPageState extends State<SettingsPage> {
     // Aplicar al feed actual sin reconstruirlo
     widget.feedController.config.appId = appId;
     widget.feedController.config.apiToken = apiToken;
-    // Reconectar con el nuevo app_id + authorize
+    // Reconectar con el nuevo app_id
     await widget.feedController.reConnect();
     if (!mounted) return;
     setState(() => _saving = false);
@@ -86,7 +86,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
                   const SizedBox(height: 8),
                   const Text(
-                    'app_id de Deriv API v3 (numérico o string). API token aparte.',
+                    'app_id de Deriv API v3 (numérico o string). Datos de mercado via canal publico.',
                   ),
                   const SizedBox(height: 16),
                   TextField(
@@ -107,7 +107,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     enableSuggestions: false,
                     decoration: const InputDecoration(
                       labelText: 'API token Deriv (opcional)',
-                      hintText: 'token para authorize',
+                      hintText: 'no usado en el canal publico',
                       border: OutlineInputBorder(),
                     ),
                   ),
