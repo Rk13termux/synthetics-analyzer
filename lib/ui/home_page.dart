@@ -58,6 +58,8 @@ class _HomePageState extends State<HomePage>
   late int _smcPoints = 0;
   late bool _pdOk = false;
   late bool _htfUp = false;
+  double _lastPrice = 0;
+  String _lastSymbol = '';
 
   @override
   void initState() {
@@ -88,6 +90,15 @@ class _HomePageState extends State<HomePage>
       if (!mounted) return;
       setState(() => _connectionState = state.connectionState);
     });
+
+    // Escuchar última vela/precio para mostrar datos en pantalla
+    widget.feedController.liveCandleStream.listen((candle) {
+      if (!mounted) return;
+      setState(() {
+        _lastPrice = candle.close;
+        _lastSymbol = candle.symbol ?? '';
+      });
+    });
   }
 
   void _listenToEngine() {
@@ -102,6 +113,37 @@ class _HomePageState extends State<HomePage>
         _htfUp = widget.engine.htfAFavor;
       });
     });
+  }
+
+  /// Construir panel de datos de mercado (último precio / última vela)
+  Widget _buildMarketData() {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.blueGrey.withValues(alpha: 0.2),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Colors.blueGrey, width: 1),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Último precio',
+            style: TextStyle(fontSize: 12, color: Colors.grey),
+          ),
+          Text(
+            _lastPrice.toStringAsFixed(4),
+            style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 4),
+          if (_lastSymbol.isNotEmpty)
+            Text(
+              _lastSymbol,
+              style: const TextStyle(fontSize: 12, color: Colors.grey),
+            ),
+        ],
+      ),
+    );
   }
 
   /// Construir tarjeta de estado (semáforo)
@@ -273,6 +315,8 @@ class _HomePageState extends State<HomePage>
       ),
       body: Column(
         children: [
+          // Datos de mercado (último precio / última vela)
+          _buildMarketData(),
           // Semáforo principal
           Expanded(
             flex: 1,
