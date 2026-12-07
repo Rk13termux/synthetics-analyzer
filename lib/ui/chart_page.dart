@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:fl_chart/fl_chart.dart';
 
 import '../../core/deriv_feed.dart';
 import '../../engine/ssp_engine.dart';
@@ -44,7 +45,6 @@ class _ChartPageState extends State<ChartPage> with SingleTickerProviderStateMix
   final Set<String> _selectedSymbols = {};
   String _selectedSymbol = 'BOOM1000';
   SspTimeframe _selectedTimeframe = kSspTimeframes.firstWhere((t) => t.timeframe == 'M5');
-  SspSignal? _lastSignal;
   SspEngineSnapshot _snapshot = SspEngineSnapshot();
   List<DerivSymbol> _availableSymbols = [];
 
@@ -77,7 +77,6 @@ class _ChartPageState extends State<ChartPage> with SingleTickerProviderStateMix
     widget.engine.onSignal.listen((signal) {
       if (!mounted) return;
       setState(() {
-        _lastSignal = signal;
         _snapshot = widget.engine.snapshot(symbol: _selectedSymbol, timeframe: _selectedTimeframe.timeframe);
       });
     });
@@ -350,18 +349,26 @@ class _ChartPageState extends State<ChartPage> with SingleTickerProviderStateMix
     if (candles.isEmpty) {
       return const Center(child: Text('Sin datos de mercado - esperando conexión WS'));
     }
+
+    // Consumir las velas cerradas (closedCandles) para el grafico
+    final closedCandles = candles.where((c) => c.isClosed).toList();
+    final spots = <CandlestickSpot>[
+      for (var i = 0; i < closedCandles.length; i++)
+        CandlestickSpot(
+          x: (closedCandles[i].openTime / 1000).toDouble(),
+          open: closedCandles[i].open,
+          high: closedCandles[i].high,
+          low: closedCandles[i].low,
+          close: closedCandles[i].close,
+        ),
+    ];
+
     return Stack(
       children: [
         Positioned.fill(
-          child: InteractiveViewer(
-            child: CustomPaint(
-              painter: CandlestickChartPainter(
-                candles: candles,
-                snapshot: _snapshot,
-                activeOverlays: overlays,
-                lastSignal: _lastSignal,
-              ),
-              child: const SizedBox.expand(),
+          child: CandlestickChart(
+            CandlestickChartData(
+              candlestickSpots: spots,
             ),
           ),
         ),
@@ -396,7 +403,7 @@ class _ChartPageState extends State<ChartPage> with SingleTickerProviderStateMix
         spacing: 8,
         runSpacing: 4,
         children: [
-          Chip(label: Text('locks ${s.locks}/4')),
+          Chip(label: Text('Score ${s.score}/10')),
           Chip(label: Text('Score ${s.score}/6')),
           Chip(label: Text('SMC ${s.smc}/3')),
           Chip(label: Text('FVG ${s.activeFvgCount}')),
@@ -539,167 +546,4 @@ enum OverlayType {
       this == OverlayType.mss ||
       this == OverlayType.sweep ||
       this == OverlayType.slTp;
-}
-
-/// Painter de velas OHLC + overlays SSP
-class CandlestickChartPainter extends CustomPainter {
-  final List<Candle> candles;
-  final SspEngineSnapshot snapshot;
-  final Set<OverlayType> activeOverlays;
-  final SspSignal? lastSignal;
-
-  CandlestickChartPainter({
-    required this.candles,
-    required this.snapshot,
-    required this.activeOverlays,
-    this.lastSignal,
-  });
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    if (candles.isEmpty) return;
-
-    final data = candles.length > 100 ? candles.sublist(candles.length - 100) : candles;
-    const pad = 8.0;
-    final w = size.width;
-    final h = size.height;
-
-    var minLow = data.map((c) => c.low).reduce((a, b) => a < b ? a : b);
-    var maxHigh = data.map((c) => c.high).reduce((a, b) => a > b ? a : b);
-    // incluir zonas OB/FVG en escala
-    if (activeOverlays.contains(OverlayType.fvg) || activeOverlays.contains(OverlayType.orderBlock) || activeOverlays.contains(OverlayType.breaker)) {
-      for (final z in snapshot.activeZones) {
-        final top = _znum(z['top']);
-        final bot = _znum(z['bot']);
-        if (top > maxHigh) maxHigh = top;
-        if (bot < minLow) minLow = bot;
-      }
-    }
-    if (activeOverlays.contains(OverlayType.swing)) {
-      if (snapshot.lastSwingHigh != null && snapshot.lastSwingHigh! > maxHigh) maxHigh = snapshot.lastSwingHigh!;
-      if (snapshot.lastSwingLow != null && snapshot.lastSwingLow! < minLow) minLow = snapshot.lastSwingLow!;
-    }
-    if (activeOverlays.contains(OverlayType.slTp) && lastSignal != null) {
-      final sig = lastSignal!;
-      if (sig.tp > maxHigh) maxHigh = sig.tp;
-      if (sig.sl > maxHigh) maxHigh = sig.sl;
-      if (sig.tp < minLow) minLow = sig.tp;
-      if (sig.sl < minLow) minLow = sig.sl;
-      if (sig.entry > maxHigh) maxHigh = sig.entry;
-      if (sig.entry < minLow) minLow = sig.entry;
-    }
-
-    final span = (maxHigh - minLow).abs() < 1e-9 ? 1.0 : (maxHigh - minLow);
-    double y(double price) => h - pad - ((price - minLow) / span) * (h - 2 * pad);
-    final candleWidth = (w - 2 * pad) / data.length;
-    final bodyWidth = (candleWidth * 0.7).clamp(1.0, 14.0);
-
-    double x(int i) => pad + i * candleWidth + candleWidth / 2;
-
-    // Fondo de zonas FVG/OB/Breaker
-    if (activeOverlays.contains(OverlayType.fvg) || activeOverlays.contains(OverlayType.orderBlock) || activeOverlays.contains(OverlayType.breaker) || activeOverlays.contains(OverlayType.zone)) {
-      for (final z in snapshot.activeZones) {
-        if (z['active'] == false) continue;
-        final type = z['type']?.toString() ?? '';
-        final isFvg = type == 'fvg';
-        final isOb = type == 'orderBlock';
-        final isBreaker = type.toLowerCase().contains('breaker');
-        final allow =
-            (isFvg && activeOverlays.contains(OverlayType.fvg)) ||
-            (isOb && activeOverlays.contains(OverlayType.orderBlock)) ||
-            (isBreaker && activeOverlays.contains(OverlayType.breaker)) ||
-            (!isFvg && !isOb && !isBreaker && activeOverlays.contains(OverlayType.zone));
-        if (!allow) continue;
-        final top = _znum(z['top']);
-        final bot = _znum(z['bot']);
-        final paint = Paint()
-          ..color = (isFvg ? Colors.cyan : isOb ? Colors.amber : Colors.pink).withValues(alpha: 0.12);
-        canvas.drawRect(Rect.fromLTRB(pad, y(top), w - pad, y(bot)), paint);
-      }
-    }
-
-    // Swing lines
-    if (activeOverlays.contains(OverlayType.swing)) {
-      final swingPaint = Paint()..color = Colors.green..strokeWidth = 1;
-      if (snapshot.lastSwingHigh != null) {
-        canvas.drawLine(Offset(pad, y(snapshot.lastSwingHigh!)), Offset(w - pad, y(snapshot.lastSwingHigh!)), swingPaint);
-      }
-      if (snapshot.lastSwingLow != null) {
-        canvas.drawLine(Offset(pad, y(snapshot.lastSwingLow!)), Offset(w - pad, y(snapshot.lastSwingLow!)), swingPaint);
-      }
-    }
-
-    // Premium/Discount mid
-    if (activeOverlays.contains(OverlayType.pd) && snapshot.lastSwingHigh != null && snapshot.lastSwingLow != null) {
-      final eq = (snapshot.lastSwingHigh! + snapshot.lastSwingLow!) / 2;
-      final paint = Paint()..color = Colors.teal..strokeWidth = 1;
-      canvas.drawLine(Offset(pad, y(eq)), Offset(w - pad, y(eq)), paint);
-    }
-
-    // Velas
-    for (var i = 0; i < data.length; i++) {
-      final c = data[i];
-      final up = c.close >= c.open;
-      final color = up ? Colors.green : Colors.red;
-      final cx = x(i);
-      // mecha
-      canvas.drawLine(Offset(cx, y(c.high)), Offset(cx, y(c.low)), Paint()..color = color..strokeWidth = 1);
-      // cuerpo
-      final top = y(up ? c.close : c.open);
-      final bot = y(up ? c.open : c.close);
-      final bodyHeight = (bot - top).abs() < 1 ? 1.0 : (bot - top);
-      canvas.drawRect(
-        Rect.fromCenter(center: Offset(cx, (top + bot) / 2), width: bodyWidth, height: bodyHeight),
-        Paint()..color = color,
-      );
-    }
-
-    // BOS / CHoCH / MSS approximations on last candle
-    if (data.isNotEmpty) {
-      final last = data.last;
-      final lastX = x(data.length - 1);
-      if (activeOverlays.contains(OverlayType.bos)) {
-        canvas.drawLine(Offset(lastX - bodyWidth, y(last.close)), Offset(lastX + bodyWidth, y(last.close)), Paint()..color = Colors.blue..strokeWidth = 1);
-      }
-      if (activeOverlays.contains(OverlayType.choch) && snapshot.mTrend != 0) {
-        canvas.drawCircle(Offset(lastX, y(last.close)), 3, Paint()..color = Colors.deepOrange);
-      }
-      if (activeOverlays.contains(OverlayType.mss) && snapshot.mss) {
-        canvas.drawCircle(Offset(lastX, y(last.close) - 4), 3, Paint()..color = Colors.red);
-      }
-      if (activeOverlays.contains(OverlayType.sweep)) {
-        // sweep simplificado si mecha supera cierre
-        if (last.upperWick > last.body.abs() || last.lowerWick > last.body.abs()) {
-          canvas.drawLine(Offset(lastX, y(last.high)), Offset(lastX, y(last.low)), Paint()..color = Colors.orange..strokeWidth = 2);
-        }
-      }
-      if (activeOverlays.contains(OverlayType.pinbar) && snapshot.pinbar) {
-        canvas.drawCircle(Offset(lastX, y(last.close) + 4), 3, Paint()..color = Colors.lightGreen);
-      }
-      if (activeOverlays.contains(OverlayType.engulfing) && snapshot.engulfing) {
-        canvas.drawCircle(Offset(lastX, y(last.close) + 6), 3, Paint()..color = Colors.lime);
-      }
-    }
-
-    // SL/TP/Entry
-    if (activeOverlays.contains(OverlayType.slTp) && lastSignal != null) {
-      final sig = lastSignal!;
-      void line(double price, Color color) {
-        final paint = Paint()..color = color..strokeWidth = 1;
-        canvas.drawLine(Offset(pad, y(price)), Offset(w - pad, y(price)), paint);
-      }
-      line(sig.entry, Colors.white);
-      line(sig.sl, Colors.red);
-      line(sig.tp, Colors.green);
-    }
-  }
-
-  double _znum(dynamic v) => v is num ? v.toDouble() : (v is String ? double.tryParse(v) ?? 0 : 0);
-
-  @override
-  bool shouldRepaint(covariant CandlestickChartPainter old) =>
-      old.candles != candles ||
-      old.snapshot != snapshot ||
-      old.activeOverlays != activeOverlays ||
-      old.lastSignal != lastSignal;
 }

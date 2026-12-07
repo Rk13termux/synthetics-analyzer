@@ -48,7 +48,7 @@ class SspForegroundTask {
     // Formato de payload de notificación:
     // "CRASH900 SELL 4/4 | E:17538.5 SL:17592.0 TP:17498.0 | lote 0.32 | vence en 3 velas M5"
     final payload =
-        '${signal.symbol} ${signal.direction} ${_formatDouble(signal.entry)} SL:${_formatDouble(signal.sl)} TP:${_formatDouble(signal.tp)} | lote ${_formatDouble(signal.lot)} | vence en ${engine.params.alertWindowBars} velas M5';
+        '${signal.symbol} ${signal.direction} ${_formatDouble(signal.entry)} SL:${_formatDouble(signal.sl)} TP:${_formatDouble(signal.tp)} | score ${signal.score} | vence en ${engine.params.alertWindowBars} velas M5';
 
     // Guardar en journal
     journal?.addSignal(<String, dynamic>{
@@ -59,10 +59,8 @@ class SspForegroundTask {
       'entry': signal.entry,
       'sl': signal.sl,
       'tp': signal.tp,
-      'lot': signal.lot,
       'score': signal.score,
       'smc': signal.smc,
-      'locks': signal.locks,
     });
 
     showNotification(payload);
@@ -130,10 +128,8 @@ class SspJournal {
       'entry': signal['entry'],
       'sl': signal['sl'],
       'tp': signal['tp'],
-      'lot': signal['lot'],
       'score': signal['score'],
       'smc': signal['smc'],
-      'locks': signal['locks'],
       'engine_version': 'v4.2-port',
     };
 

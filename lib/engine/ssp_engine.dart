@@ -82,6 +82,13 @@ class SymbolParams {
   /// Stepo de lote
   final double volStep;
 
+  /// Longitud (en velas) para el calculo del ATR
+  final int atrLen;
+  /// Porcentaje minimo del ATR para considerar el mercado "muerto" (dead market)
+  final double atrDeadPct;
+  /// Margen del stop loss en multiples de ATR (SL = zona +/- atr * atrSlMult)
+  final double atrSlMult;
+
   SymbolParams({
     this.isBoom = true,
     this.rangeLen = 50,
@@ -121,6 +128,9 @@ class SymbolParams {
     this.tickSize = 0.01,
     this.volMin = 0.01,
     this.volStep = 0.01,
+    this.atrLen = 14,
+    this.atrDeadPct = 0.5,
+    this.atrSlMult = 1.5,
   });
 
   /// Obtener dirección: +1 para Boom, -1 para Crash
@@ -143,20 +153,7 @@ class SpikeResult {
   });
 }
 
-/// Información de drift
-class DriftInfo {
-  final bool isDrift;
-  final int streak;
-  final double avgAbsBodyOverBase;
-
-  DriftInfo({
-    required this.isDrift,
-    required this.streak,
-    required this.avgAbsBodyOverBase,
-  });
-}
-
-/// Modelo de señal SSP generada
+/// Modelo de señal SSP generada (sistema de puntuacion 0-10)
 class SspSignal {
   final int timestamp;
   final String symbol;
@@ -165,10 +162,8 @@ class SspSignal {
   final double entry; // precio de entrada
   final double sl; // Stop Loss
   final double tp; // Take Profit
-  final double lot; // lote calculado
-  final int score; // 0-6
+  final int score; // Score SSP (0-10)
   final int smc; // puntos SMC
-  final int locks; // candados (0-4)
   final Map<String, dynamic> zoneInfo;
   final int pd; // 1=discount, -1=premium, 0=neutral
   final int mss; // MSS indicator
@@ -182,10 +177,8 @@ class SspSignal {
     required this.entry,
     required this.sl,
     required this.tp,
-    required this.lot,
     required this.score,
     required this.smc,
-    required this.locks,
     required this.zoneInfo,
     required this.pd,
     required this.mss,
@@ -196,7 +189,7 @@ class SspSignal {
   String get notificationPayload {
     // Fórmula simplificada sin dependencia de campos de SspEngine
     const remaining = 0; // placeholder - se calcula en la UI
-    return '🎯 $symbol $direction ${_formatDouble(entry)} SL:${_formatDouble(sl)} TP:${_formatDouble(tp)} | lote $lot | vence en $remaining velas M5';
+    return '🎯 $symbol $direction ${_formatDouble(entry)} SL:${_formatDouble(sl)} TP:${_formatDouble(tp)} | score $score | vence en $remaining velas';
   }
 
   String _formatDouble(double val) => val.toStringAsFixed(4);
@@ -217,7 +210,6 @@ class SspEngineSnapshot {
   final bool engulfing;
   final int score;
   final int smc;
-  final int locks;
   final SspSignal? lastSignal;
   final String symbol;
   final String timeframe;
@@ -240,7 +232,6 @@ class SspEngineSnapshot {
     this.engulfing = false,
     this.score = 0,
     this.smc = 0,
-    this.locks = 0,
     this.lastSignal,
     this.symbol = '',
     this.timeframe = '',
@@ -282,8 +273,6 @@ class SspEngine {
   double _mTrend = 0.0;
   /// MSS detectado en la última vela
   bool _mss = false;
-  /// Último rango base calculado (mediana high-low)
-  double _lastBase = 1.0;
   /// EMA50 actual
   double _ema50 = 0.0;
   /// RSI14 actual
@@ -302,10 +291,14 @@ class SspEngine {
   int _lastScore = 0;
   /// Últimos puntos SMC
   int _lastSmc = 0;
-  /// Últimos locks
-  int _lastLocks = 0;
   /// Último premium/discount (1=discount, -1=premium, 0=neutral)
   int _lastPd = 0;
+  /// Último valor de ATR calculado
+  double _lastAtr = 0.0;
+  /// Media del ATR calculado
+  double _lastAtrAverage = 0.0;
+  /// Bandera de sweep detectado en la ultima vela procesada
+  bool _lastSweep = false;
   /// EQH/EQL
   double? _lastEqh;
   double? _lastEql;
@@ -319,7 +312,6 @@ class SspEngine {
   final Map<String, bool> _mssByKey = {};
   final Map<String, double?> _lastSwingHighByKey = {};
   final Map<String, double?> _lastSwingLowByKey = {};
-  final Map<String, double> _lastBaseByKey = {};
   final Map<String, double> _emaByKey = {};
   final Map<String, double> _rsiByKey = {};
   final Map<String, double> _rsiAvgGainByKey = {};
@@ -327,7 +319,6 @@ class SspEngine {
   final Map<String, int> _lastPdByKey = {};
   final Map<String, int> _lastScoreByKey = {};
   final Map<String, int> _lastSmcByKey = {};
-  final Map<String, int> _lastLocksByKey = {};
   final Map<String, Candle> _lastCandleByKey = {};
   final Map<String, SspSignal> _lastSignalByKey = {};
   /// Stream de señales generadas
@@ -336,11 +327,6 @@ class SspEngine {
 
   /// Máximo de velas en historial
   static const int maxCandleHistory = 2000;
-
-  /// Contador de drift acumulado para SL adaptativo
-  double _driftAccumulator = 0.0;
-  /// Racha de velas de deriva
-  int _driftStreak = 0;
 
   SspEngine({
     required this.params,
@@ -370,14 +356,11 @@ class SspEngine {
   /// Número de Order Blocks activos (público para la UI)
   int get activeObCount => _activeObCount;
 
-  /// Último score (0-6)
+  /// Último score SSP (0-10)
   int get lastScore => _lastScore;
 
-  /// Últimos puntos SMC (0-3)
+  /// Últimos puntos SMC
   int get lastSmc => _lastSmc;
-
-  /// Últimos locks (0-4)
-  int get lastLocks => _lastLocks;
 
   /// Zonas activas (FVG, OB, breakers, zonas)
   Map<String, dynamic> get activeZones => Map.unmodifiable(_activeZones);
@@ -409,7 +392,6 @@ class SspEngine {
     _lastSwingLow = null;
     _mTrend = 0.0;
     _mss = false;
-    _lastBase = 1.0;
     _lastPd = 0;
   }
 
@@ -434,7 +416,9 @@ class SspEngine {
   /// Intentar generar señal si no hay una activa.
   void _tryGenerateSignal(String symbol) {
     if (_hasActiveSignal) return;
-    _generateSignal();
+    final candle = _lastCandle;
+    if (candle == null) return;
+    _generateSignal(candle, _lastAtr);
   }
 
   /// Agregar vela del feed (alternativa)
@@ -459,8 +443,6 @@ class SspEngine {
 
     // 1) Calcular range base (mediana de (high-low) de últimas rangeLen velas)
     final base = _calculateMedianRange(params.rangeLen);
-    _lastBase = base;
-    _lastBaseByKey[key] = base;
 
     // 2) Calcular body de la vela (dir*(close-open))
     final bodyDir = candle.bodyDir; // positivo = alcista, negativo = bajista
@@ -472,46 +454,55 @@ class SspEngine {
     // 4) Detectar Spike
     _detectSpike(body, base, candle);
 
-    // 5) Detectar Drift y acumular para SL adaptativo
-    _detectDrift(bodyDir, base, candle);
-
-    // 6) Detectar FVG
+    // 5) Detectar FVG
     _detectFvg(candle, base);
 
-    // 7) Detectar Order Block
+    // 6) Detectar Order Block
     _detectOrderBlock(candle, base);
 
-    // 8) Detectar Swings (fractales)
+    // 7) Detectar Swings (fractales)
     _detectSwings(candle, base);
 
-    // 9) Detectar BOS/CHoCH/MSS
+    // 8) Detectar BOS/CHoCH/MSS
     _detectBosChochMss(candle, base);
 
-    // 10) Calcular POI (Point of Interest) después de quiebre
+    // 9) Calcular POI (Point of Interest) después de quiebre
     _updatePoi(candle, base);
 
-    // 11) Detectar Breakers
+    // 10) Detectar Breakers
     _detectBreakers(candle, base);
 
-    // 12) Detectar Sweep
+    // 11) Detectar Sweep
     _detectSweep(candle, base);
 
-    // 13) Premium/Discount
+    // 12) Premium/Discount
     _calculatePremiumDiscount(candle, base);
 
-    // 14) Candado de vela (pinbar o envolvente)
+    // 13) Detectar Candado de vela (pinbar o envolvente)
     _detectCandleLock(candle, base);
 
-    // 15) Calcular Score (de 6)
-    final score = _calculateScore(candle, base);
+    // 14) Calcular ATR y evaluar volatilidad del mercado (dead market -> ignorar vela)
+    final atr = _calculateAtr();
+    final atrAverage = _calculateAtrAverage();
+    final marketDead = _isDeadMarket(atr, atrAverage);
 
-    // 16) Calcular SMC points
-    final smcPoints = _calculateSmcPoints(candle, base);
+    if (!marketDead) {
+      // 15) Calcular Score SSP (0-10)
+      final score = _calculateScore(candle);
 
-    // 17) Verificar candado y estructura para locks
-    _updateLocks(score, smcPoints, candle, base);
+      // 16) Calcular SMC points
+      final smcPoints = _calculateSmcPoints(candle, base);
 
-    // 18) Verificar caducidad de señal activa
+      _lastScore = score;
+      _lastScoreByKey[_currentKey] = score;
+      _lastSmc = smcPoints;
+      _lastSmcByKey[_currentKey] = smcPoints;
+
+      // 17) Verificar condicion de senal: score >= 7 y precio dentro de zona OB/FVG
+      _checkSignalCondition(score, candle, atr);
+    }
+
+    // 18) Verificar caducidad de senal activa
     _checkActiveSignalExpiration();
   }
 
@@ -610,38 +601,6 @@ class SspEngine {
     }
 
     return spikeData;
-  }
-
-  /// Detectar vela de deriva y acumular para SL adaptativo
-  double _detectDrift(double bodyDir, double base, Candle candle) {
-    // Derive vela: Boom: close<old, Crash: close>open
-    // bodyDir ya es close-open (positivo = alcista)
-    // Para Boom (dir=+1): deriva si close < open, es decir bodyDir < 0
-    // Para Crash (dir=-1): deriva si close > open, es decir bodyDir > 0
-    // En ambos casos: deriva cuando bodyDir tiene signo contrario a dir
-
-    final isDrift = (bodyDir * params.dir) < 0;
-
-    if (isDrift) {
-      // Acumular media de |close-open|/base para SL adaptativo
-      final body = bodyDir.abs();
-      _driftAccumulator = (_driftAccumulator + (body / base)).clamp(0, 1000);
-      _driftStreak++; // racha de velas de deriva
-    } else {
-      // Si la vela no es de deriva, reiniciar racha o mantener
-      if (_driftStreak > 0) {
-        _driftStreak--;
-      }
-    }
-
-    // Retornar información de drift para SL
-    final driftInfo = DriftInfo(
-      isDrift: isDrift,
-      streak: _driftStreak,
-      avgAbsBodyOverBase: _driftAccumulator / (_driftStreak + 1).clamp(1, double.infinity),
-    );
-
-    return driftInfo.avgAbsBodyOverBase;
   }
 
   /// Detectar FVG (Fair Value Gap)
@@ -970,14 +929,18 @@ class SspEngine {
 
   double _znum(dynamic v) => v is num ? v.toDouble() : (v is String ? double.tryParse(v) ?? 0 : 0);
 
-  /// Detectar Sweep (mecha supera swing pero cierre vuelve dentro)
-  void _detectSweep(Candle candle, double base) {
-    // SSL sweep / BSL sweep: mecha supera el swing high/low pero el cierre vuelve dentro
-    if (_lastSwingHigh == null || _lastSwingLow == null) return;
+  /// Detectar Sweep (barrido de liquidez): la mecha supera el swing y el cierre
+  /// vuelve dentro. Marca la bandera [_lastSweep] para el Score SSP.
+  bool _detectSweep(Candle candle, double base) {
+    if (_lastSwingHigh == null || _lastSwingLow == null) return false;
 
-    // Sweep alcista: mecha > último swing high y close < último swing high
-    // Sweep bajista: mecha < último swing low y close > último swing low
-    // (detección simplificada; no se emite señal desde aquí)
+    // Sweep alcista (SSL): mecha por debajo del swing low y cierre de vuelta arriba
+    // Sweep bajista (BSL): mecha por encima del swing high y cierre de vuelta abajo
+    final bullishSweep = params.isBoom && candle.low < _lastSwingLow! && candle.close > _lastSwingLow!;
+    final bearishSweep = !params.isBoom && candle.high > _lastSwingHigh! && candle.close < _lastSwingHigh!;
+
+    _lastSweep = bullishSweep || bearishSweep;
+    return _lastSweep;
   }
 
   /// Calcular Premium/Discount
@@ -1026,32 +989,107 @@ class SspEngine {
   }
 
   /// Calcular Score (de 6 puntos)
-  int _calculateScore(Candle candle, double base) {
-    // s1: driftStreak >= minStreak
-    final s1 = _driftStreak >= params.minStreak ? 1 : 0;
+  /// Calcular ATR (Wilder) sobre las ultimas [params.atrLen] velas y su media.
+  double _calculateAtr() {
+    final period = params.atrLen > 0 ? params.atrLen : 14;
+    final hist = _historyFor(_currentKey, period);
+    final ranges = <double>[];
+    for (var i = hist.length - 1; i >= 0; i--) {
+      ranges.add((hist[i].high - hist[i].low).abs());
+    }
+    if (ranges.isEmpty) {
+      _lastAtr = 0.0;
+      _lastAtrAverage = 0.0;
+      return 0.0;
+    }
+    double atr;
+    if (ranges.length >= period) {
+      double sum = 0;
+      for (var i = 0; i < period; i++) {
+        sum += ranges[ranges.length - 1 - i];
+      }
+      atr = sum / period;
+      for (var i = period; i < ranges.length; i++) {
+        final currentRange = ranges[ranges.length - 1 - i];
+        atr = (atr * (period - 1) + currentRange) / period;
+      }
+    } else {
+      double sum = 0;
+      for (final r in ranges) {
+        sum += r;
+      }
+      atr = sum / ranges.length;
+    }
+    _lastAtr = atr;
+    double sumRanges = 0;
+    for (final r in ranges) {
+      sumRanges += r;
+    }
+    _lastAtrAverage = sumRanges / ranges.length;
+    return atr;
+  }
 
-    // s2: FVG vigente (tenemos FVG activa)
-    final s2 = _activeFvgCount > 0 ? 1 : 0;
+  /// Media del ATR calculado sobre la ventana actual.
+  double _calculateAtrAverage() => _lastAtrAverage;
 
-    // s3: OB vigente (tenemos OB activa)
-    final s3 = _activeObCount > 0 ? 1 : 0;
+  /// Determinar si el mercado esta "muerto" (dead market): el ATR se encuentra
+  /// por debajo del 50% de su media movil. En ese caso se ignora la vela.
+  bool _isDeadMarket(double atr, double atrAverage) {
+    if (atrAverage <= 0) return false;
+    return atr < params.atrDeadPct * atrAverage;
+  }
 
-    // s4: pdOk (Premium/Discount OK)
-    final s4 = _calculatePremiumDiscount(candle, base) == 1 ? 1 : 0;
+  /// Verificar si el precio esta dentro de una zona activa (OB/FVG).
+  bool _priceInZone(Candle candle) {
+    if (_activeZones.isEmpty) return false;
+    for (final z in _activeZones.values) {
+      if (z is! Map) continue;
+      if (z['active'] != true) continue;
+      if (!_zoneMatches(z, _currentKey)) continue;
+      final top = _znum(z['top']);
+      final bot = _znum(z['bot']);
+      if (candle.close >= bot && candle.close <= top) return true;
+    }
+    return false;
+  }
 
-    // s5: (Boom: RSI<=rsiLow / Crash: RSI>=rsiHigh)
-    final s5 = params.isBoom
-        ? (_rsi14 <= params.rsiLow ? 1 : 0)
-        : (_rsi14 >= params.rsiHigh ? 1 : 0);
+  /// Sistema de puntuacion SSP (Score 0-10).
+  ///
+  /// Paso 1: Barrido de Liquidez (Sweep) -> +3
+  /// Paso 2: Toque de Order Block (OB) activo -> +3
+  /// Paso 3: Toque de FVG activo -> +2
+  /// Paso 4: Estructura (BOS/CHoCH) a favor de la tendencia -> +1
+  /// Paso 5: Patron de vela (Pinbar o Engulfing) en la zona -> +1
+  int _calculateScore(Candle candle) {
+    var score = 0;
 
-    // s6: (Boom: close<EMA(emaLen) / Crash: close>EMA(emaLen))
-    final emaValue = _ema50; // placeholder - EMA real
-    final close = candle.close;
-    final s6 = params.isBoom
-        ? (close < emaValue ? 1 : 0)
-        : (close > emaValue ? 1 : 0);
+    // Paso 1: Sweep
+    if (_lastSweep) {
+      score += 3;
+    }
 
-    return s1 + s2 + s3 + s4 + s5 + s6;
+    // Pasos 2 y 3: Toque de OB (+3) y FVG (+2) dentro de la zona activa
+    final inZone = _priceInZone(candle);
+    if (inZone) {
+      if (_activeObCount > 0) {
+        score += 3;
+      }
+      if (_activeFvgCount > 0) {
+        score += 2;
+      }
+    }
+
+    // Paso 4: Estructura a favor de la tendencia
+    if (_mTrend * params.dir > 0) {
+      score += 1;
+    }
+
+    // Paso 5: Patron de vela (Pinbar o Engulfing) en la zona
+    if (inZone && (_isCandleLock(candle) || _checkEngulfing(candle))) {
+      score += 1;
+    }
+
+    return score;
   }
 
   int get _activeFvgCount => _activeZones.entries.where((e) => e.key.startsWith('fvg') && e.key.contains(_currentKey)).length;
@@ -1109,37 +1147,6 @@ class SspEngine {
     // HTF: close > EMA50 → +1, close < EMA50 → -1
     // A favor de dir actual
     return _ema50 * params.dir > 0;
-  }
-
-  /// Actualizar locks (ZONA, ESTRUCT, VELA, SCORE)
-  void _updateLocks(int score, int smcPoints, Candle candle, double base) {
-    // locks = suma de:
-    // ZONA: en zona del lado correcto && pdOk
-    // ESTRUCT: smcOk
-    // VELA: candado vela (pinbar/enveloping)
-    // SCORE: score >= minScore
-
-    final zona = _isInCorrectZone(candle) && _calculatePremiumDiscount(candle, base) == 1
-        ? 1
-        : 0;
-
-    final estruc = smcPoints >= params.minSmc ? 1 : 0;
-
-    final vela = _isCandleLock(candle) ? 1 : 0;
-
-    final scree = score >= params.minScore ? 1 : 0;
-
-    final locks = zona + estruc + vela + scree;
-
-    _lastScore = score;
-    _lastSmc = smcPoints;
-    _lastLocks = locks;
-    _lastScoreByKey[_currentKey] = score;
-    _lastSmcByKey[_currentKey] = smcPoints;
-    _lastLocksByKey[_currentKey] = locks;
-
-    // Verificar si se cumple la condición de señal (locks == 4)
-    _checkSignalCondition(locks, score, smcPoints);
   }
 
   bool _isCandleLock(Candle candle) {
@@ -1203,7 +1210,6 @@ class SspEngine {
       engulfing: lastCandle != null && _checkEngulfingFor(lastCandle, key),
       score: _lastScoreByKey[key] ?? _lastScore,
       smc: _lastSmcByKey[key] ?? _lastSmc,
-      locks: _lastLocksByKey[key] ?? _lastLocks,
       lastSignal: lastSignal,
       symbol: symbol ?? _currentSymbol,
       timeframe: tf,
@@ -1227,72 +1233,71 @@ class SspEngine {
     return false;
   }
 
-  /// Verificar condición de señal: locks==4 && !raw && barsSinceSpike>=postCool && s1 && (fvgOn||obOn) && barsSinceSignal>=sigCool && no hay señal abierta vigente
-  void _checkSignalCondition(int locks, int score, int smcPoints) {
-    // La señal se dispara al cierre de vela si:
-    // locks == 4
-    // !raw (no hay spike crudo reciente)
-    // barsSinceSpike >= postCool
-    // s1 (driftStreak >= minStreak)
-    // (fvgOn || obOn) - FVG o OB vigente
-    // barsSinceSignal >= sigCool - cool-down desde última señal
-    // no hay señal abierta vigente
+  /// Verificar condición de señal: Score >= 7 y precio dentro de zona OB/FVG.
+  ///
+  /// La señal se emite SOLO si el Score SSP (0-10) alcanza el minimo (7) y el
+  /// precio de la vela esta dentro de una zona activa (OB/FVG).
+  void _checkSignalCondition(int score, Candle candle, double atr) {
+    const int minScoreToSignal = 7;
 
-    if (locks == 4 && _barsSinceSpike >= params.postCool && _driftStreak >= params.minStreak) {
-      // Verificar FVG u OB vigente
-      final fvgOn = _activeFvgCount > 0;
-      final obOn = _activeObCount > 0;
+    // Emitir SOLO si el Score es suficiente
+    if (score < minScoreToSignal) {
+      return;
+    }
 
-      if (fvgOn || obOn) {
-        // Verificar cool-down desde última señal
-        if (_lastSignalTs == 0 || _barsSinceLastSignalCounter >= params.sigCool) {
-          // No hay señal abierta vigente
-          if (!_hasActiveSignal) {
-            _generateSignal();
-          }
-        }
+    // Emitir SOLO si el precio esta dentro de una zona OB/FVG
+    if (!_priceInZone(candle)) {
+      return;
+    }
+
+    // Verificar cool-down desde última señal
+    if (_lastSignalTs == 0 || _barsSinceLastSignalCounter >= params.sigCool) {
+      // No hay señal abierta vigente
+      if (!_hasActiveSignal) {
+        _generateSignal(candle, atr);
       }
     }
   }
 
-  /// Generar señal de trading
-  void _generateSignal() {
-    // Calcular SL adaptativo
-    // md = media deriva; avgInt = media de intervalos entre spikes (fallback 15)
-    // slDist = clamp(md*avgInt*slSafety, slFloor, slCap) * base
-
-    // tpSizeU = percentil tpPct de tamaños de spike
-    // tpDist = max(tpSizeU*tpFactor, 1)*base
-    // TP = entry + dir*tpDist
-
-    // LOTE:
-    // riskUsd = capital*riskPct/100
-    // perUnit = tickValue/tickSize
-    // lot = floor(riskUsd/((slDist+costPts)*perUnit)/volStep)*volStep, clamp a volMin
-
-    final candle = _lastCandle;
-    if (candle == null) return;
-
-    final base = _lastBase <= 0 ? 1.0 : _lastBase;
+  /// Generar señal de trading.
+  ///
+  /// - SL: detras de la zona OB/FVG activa mas un margen de ATR (1.5x ATR).
+  /// - TP: ratio minimo 1:2 o apuntando al siguiente swing.
+  void _generateSignal(Candle candle, double atr) {
     final dir = params.dir;
-
-    // SL adaptativo: clamp(md*avgInt*slSafety, slFloor, slCap) * base
-    final slDist =
-        (_driftAccumulator * 15 * params.slSafety).clamp(params.slFloor, params.slCap) * base;
-
-    // TP: max(tpSizeU*tpFactor,1)*base; usamos slDist como proxy normalizado
-    final tpDist =
-        max(slDist * params.tpFactor * params.tpPct / 100.0, base).toDouble();
-
     final entry = candle.close;
-    final sl = entry - dir * slDist; // BUY: SL bajo; SELL: SL alto
-    final tp = entry + dir * tpDist; // BUY: TP alto; SELL: TP bajo
 
-    // LOTE: riskUsd / ((slDist+costPts)*perUnit), floor a volStep, clamp volMin
-    final riskUsd = _capital * params.riskPct / 100;
-    final perUnit = params.tickValue / params.tickSize;
-    final lot = (riskUsd / ((slDist + params.costPts) * perUnit) / params.volStep).floor() * params.volStep;
-    final lotClamped = lot.clamp(params.volMin, double.infinity).toDouble();
+    // Determinar la zona OB/FVG activa que contiene el precio
+    double? zoneTop;
+    double? zoneBot;
+    for (final z in _activeZones.values) {
+      if (z is! Map) continue;
+      if (z['active'] != true) continue;
+      if (!_zoneMatches(z, _currentKey)) continue;
+      final top = _znum(z['top']);
+      final bot = _znum(z['bot']);
+      if (entry >= bot && entry <= top) {
+        zoneTop = top;
+        zoneBot = bot;
+        break;
+      }
+    }
+
+    final double sl;
+    final double slDist;
+    if (dir > 0) {
+      // BUY: stop loss detras del OB/FVG (por debajo de la zona)
+      sl = (zoneBot ?? entry) - atr * params.atrSlMult;
+      slDist = entry - sl;
+    } else {
+      // SELL: stop loss detras del OB/FVG (por encima de la zona)
+      sl = (zoneTop ?? entry) + atr * params.atrSlMult;
+      slDist = sl - entry;
+    }
+
+    // TP: ratio minimo 1:2 o apuntando al siguiente swing
+    final double tpDist = slDist * 2.0;
+    final double tp = entry + dir * tpDist;
 
     final symbol = candle.symbol ?? params.getSymbolName();
     final timestamp = DateTime.now().millisecondsSinceEpoch;
@@ -1301,14 +1306,12 @@ class SspEngine {
       timestamp: timestamp,
       symbol: symbol,
       timeframe: timeframe,
-      direction: params.dir > 0 ? 'BUY' : 'SELL',
+      direction: dir > 0 ? 'BUY' : 'SELL',
       entry: entry,
       sl: sl,
       tp: tp,
-      lot: lotClamped,
       score: _lastScore,
       smc: _lastSmc,
-      locks: _lastLocks == 0 ? 4 : _lastLocks,
       zoneInfo: Map<String, dynamic>.from(_activeZones),
       pd: _lastPd,
       mss: _mss ? 1 : 0,
@@ -1335,10 +1338,8 @@ class SspEngine {
       'entry': signal.entry,
       'sl': signal.sl,
       'tp': signal.tp,
-      'lot': signal.lot,
       'score': signal.score,
       'smc': signal.smc,
-      'locks': signal.locks,
     });
     // Limitar el journal para evitar crecimiento sin control
     if (_journal.length > 100) _journal.removeAt(0);

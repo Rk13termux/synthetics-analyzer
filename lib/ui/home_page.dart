@@ -53,11 +53,10 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage>
     with SingleTickerProviderStateMixin {
   late FeedConnectionState _connectionState = FeedConnectionState.disconnected;
-  late int _locksCount = 0;
+  late bool _hasActiveSignal = false;
   late double _scoreValue = 0.0;
   late int _smcPoints = 0;
   late bool _pdOk = false;
-  late bool _htfUp = false;
   double _lastPrice = 0;
   String _lastSymbol = '';
   Candle? _lastCandle;
@@ -108,11 +107,10 @@ class _HomePageState extends State<HomePage>
     widget.engine.onSignal.listen((signal) {
       if (!mounted) return;
       setState(() {
-        _locksCount = signal.locks;
         _scoreValue = signal.score.toDouble();
         _smcPoints = signal.smc;
         _pdOk = signal.pd == 1;
-        _htfUp = widget.engine.htfAFavor;
+        _hasActiveSignal = widget.engine.hasActiveSignal;
       });
     });
   }
@@ -167,74 +165,41 @@ class _HomePageState extends State<HomePage>
     );
   }
 
-  /// Construir tarjeta de estado (semáforo)
-  Widget _buildStatusSemaphore() {
-    final locks = _locksCount;
-    final score = _scoreValue;
+  /// Construir indicador circular de Score (0-10)
+  Widget _buildScoreStatus() {
+    final score = _scoreValue.toInt();
     final smc = _smcPoints;
     final pd = _pdOk;
-    final htf = _htfUp;
-
-    // Determinar color del semáforo basado en locks
-    final Color semaphoreColor;
-    if (locks >= 4) {
-      semaphoreColor = Colors.green; // Verde: señal completa
-    } else if (locks >= 3) {
-      semaphoreColor = Colors.amber; // Amarillo: casi completa
-    } else {
-      semaphoreColor = Colors.red; // Roja: insuficiente
-    }
 
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: semaphoreColor.withValues(alpha: 0.1),
+        color: Colors.blueGrey.withValues(alpha: 0.2),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: semaphoreColor, width: 2),
+        border: Border.all(color: Colors.blueGrey, width: 2),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Semáforo grande
+          // Indicador circular de Score
           Row(
             children: [
-              // Globo verde (indicador de estado)
-              Container(
-                width: 24,
-                height: 24,
-                decoration: BoxDecoration(
-                  color: semaphoreColor,
-                  shape: BoxShape.circle,
-                ),
+              CircularProgressIndicator(
+                value: _scoreValue / 10.0,
+                strokeWidth: 6,
               ),
-              const SizedBox(width: 8),
-              // Texto locks/4
+              const SizedBox(width: 12),
               Text(
-                '$locks/4',
-                style: TextStyle(
-                  color: semaphoreColor,
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                ),
+                'Score: $score/10',
+                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
               ),
             ],
           ),
           const SizedBox(height: 8),
-          // Score/6
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                'Score: $score/6',
-                style: const TextStyle(fontSize: 14, color: Colors.grey),
-              ),
-              // Icono HTF
-              Icon(
-                htf ? Icons.arrow_upward : Icons.arrow_downward,
-                size: 16,
-                color: htf ? Colors.green : Colors.red,
-              ),
-            ],
+          // Estado de la ultima evaluacion
+          Text(
+            _hasActiveSignal ? 'Señal activa' : 'Score $score/10: condiciones insuficientes',
+            style: const TextStyle(fontSize: 14, color: Colors.grey),
           ),
           // SMC/3
           Row(
@@ -338,12 +303,12 @@ class _HomePageState extends State<HomePage>
         children: [
           // Datos de mercado (último precio / última vela)
           _buildMarketData(),
-          // Semáforo principal
-          _buildStatusSemaphore(),
+          // Indicador circular de Score
+          _buildScoreStatus(),
           // Estado del centinela
           _buildCentinelaStatus(),
           // Botón descartar/ver señal
-          if (_locksCount >= 4)
+          if (_scoreValue.toInt() >= 7)
             Padding(
               padding: const EdgeInsets.all(8.0),
               child: ElevatedButton.icon(

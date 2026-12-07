@@ -280,7 +280,6 @@ class DerivFeedController {
   SspEngineState _state = SspEngineState(subscribedSymbols: {});
 
   final Map<String, List<Candle>> _symbolCandles = {};
-  final List<Candle> _candleBuffer = <Candle>[];
   final Map<String, int> _openTimeBySymbol = {};
   final Map<String, Candle> _lastCandleBySymbol = {};
   String _lastProcessedSymbol = 'UNKNOWN';
@@ -296,9 +295,8 @@ class DerivFeedController {
       StreamController<List<DerivSymbol>>.broadcast();
   final List<DerivSymbol> _availableSymbols = [];
 
-  static const int maxBuffer = 1000;
   static const int maxSymbolCandles = 500;
-  static const int maxClosedPerSymbol = 1000;
+  static const int maxClosedPerSymbol = 500;
   static const Duration keepaliveInterval = Duration(seconds: 25);
 
   DerivFeedController({
@@ -351,6 +349,10 @@ class DerivFeedController {
         subscribedSymbols: _subscribedSymbols(),
       ));
       _subscribedCount = 0;
+      // Autenticacion en el canal publico (solo si hay token configurado)
+      if (config.apiToken.isNotEmpty) {
+        _send({'authorize': config.apiToken});
+      }
       _requestActiveSymbols();
       await _subscribeSymbols();
       _startKeepalive();
@@ -559,11 +561,6 @@ class DerivFeedController {
   }
 
   void _emitLive(Candle candle) {
-    // actualizar buffer principal
-    _candleBuffer.removeWhere((c) =>
-        c.symbol == candle.symbol && c.openTime == candle.openTime && !c.isClosed);
-    _candleBuffer.add(candle);
-    if (_candleBuffer.length > maxBuffer) _candleBuffer.removeAt(0);
     if (!_liveCandleController.isClosed) _liveCandleController.add(candle);
 
     // Sincronizar también el historial por símbolo (reemplazo por openTime)
@@ -582,8 +579,6 @@ class DerivFeedController {
   }
 
   void _appendClosed(String symbol, Candle closed) {
-    _candleBuffer.add(closed);
-    if (_candleBuffer.length > maxBuffer) _candleBuffer.removeAt(0);
     _addSymbolCandle(symbol, closed);
     if (!_closedCandleController.isClosed) _closedCandleController.add(closed);
   }
@@ -697,7 +692,6 @@ class DerivFeedController {
   Future<void> setTimeframe(String timeframe, int granularity) async {
     config.timeframe = timeframe;
     config.granularity = granularity;
-    _candleBuffer.clear();
     await _subscribeSymbols();
   }
 
@@ -777,7 +771,6 @@ class DerivFeedController {
     await _unsubscribeAll();
     await _ws?.close();
     _ws = null;
-    _candleBuffer.clear();
     _symbolCandles.clear();
     _subscribedCount = 0;
     _setState(_state.copyWith(

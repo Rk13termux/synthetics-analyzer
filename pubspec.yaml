@@ -11,6 +11,8 @@ dependencies:
   # Core - implementaciones self-contained (sin package:web_socket_channel)
   # Local persistence
   shared_preferences: ^2.2.0
+  # Graficos financieros (candlestick) con soporte nativo de velas
+  fl_chart: ^1.3.2
   # Notificaciones Android reales (no incluida para compatibilidad de build)
 
 dev_dependencies:
