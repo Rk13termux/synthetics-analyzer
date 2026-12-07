@@ -60,6 +60,7 @@ class _HomePageState extends State<HomePage>
   late bool _htfUp = false;
   double _lastPrice = 0;
   String _lastSymbol = '';
+  Candle? _lastCandle;
 
   @override
   void initState() {
@@ -95,6 +96,7 @@ class _HomePageState extends State<HomePage>
     widget.feedController.liveCandleStream.listen((candle) {
       if (!mounted) return;
       setState(() {
+        _lastCandle = candle;
         _lastPrice = candle.close;
         _lastSymbol = candle.symbol ?? '';
       });
@@ -117,6 +119,7 @@ class _HomePageState extends State<HomePage>
 
   /// Construir panel de datos de mercado (último precio / última vela)
   Widget _buildMarketData() {
+    final candle = _lastCandle;
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
@@ -136,6 +139,24 @@ class _HomePageState extends State<HomePage>
             style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 4),
+          if (candle != null) ...[
+            Text(
+              'A: ${candle.open.toStringAsFixed(4)}',
+              style: const TextStyle(fontSize: 11, color: Colors.grey),
+            ),
+            Text(
+              'H: ${candle.high.toStringAsFixed(4)}',
+              style: const TextStyle(fontSize: 11, color: Colors.grey),
+            ),
+            Text(
+              'L: ${candle.low.toStringAsFixed(4)}',
+              style: const TextStyle(fontSize: 11, color: Colors.grey),
+            ),
+            Text(
+              'C: ${candle.close.toStringAsFixed(4)}',
+              style: const TextStyle(fontSize: 11, color: Colors.grey),
+            ),
+          ],
           if (_lastSymbol.isNotEmpty)
             Text(
               _lastSymbol,
