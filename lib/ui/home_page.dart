@@ -318,10 +318,7 @@ class _HomePageState extends State<HomePage>
           // Datos de mercado (último precio / última vela)
           _buildMarketData(),
           // Semáforo principal
-          Expanded(
-            flex: 1,
-            child: _buildStatusSemaphore(),
-          ),
+          _buildStatusSemaphore(),
           // Estado del centinela
           _buildCentinelaStatus(),
           // Botón descartar/ver señal
